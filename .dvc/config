@@ -1,0 +1,6 @@
+[core]
+    remote = gray_box_data
+['remote "gray_box_data"']
+    url = s3://gray-box
+    endpointurl = http://127.0.0.1:9000
+    use_ssl = false

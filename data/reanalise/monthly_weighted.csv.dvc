@@ -1,0 +1,5 @@
+outs:
+- md5: 434766030e69747e7052c6027408b779
+  size: 906
+  hash: md5
+  path: monthly_weighted.csv

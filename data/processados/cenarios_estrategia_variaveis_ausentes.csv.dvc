@@ -1,0 +1,5 @@
+outs:
+- md5: 61ce61aa477ea6f87bd89bf16495b02f
+  size: 1513
+  hash: md5
+  path: cenarios_estrategia_variaveis_ausentes.csv

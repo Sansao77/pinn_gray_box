@@ -1,0 +1,5 @@
+outs:
+- md5: 3ac1a38146ea9f094c3f31414ba7a25c
+  size: 1875
+  hash: md5
+  path: custo_mensal_rs.csv

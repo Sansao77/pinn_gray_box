@@ -1,0 +1,5 @@
+outs:
+- md5: dda39ba7d40fcde37419c9520800bd5b
+  size: 220
+  hash: md5
+  path: chapas2.csv

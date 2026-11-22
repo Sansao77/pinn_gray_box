@@ -1,0 +1,40 @@
+# Small hyperparameter grid for the first PINN version.
+# Each trial overrides the base configuration; the trial with the lowest
+# validation RMSE is kept and written to artifacts/runs/tuning/best_config.yaml.
+#
+# The grid is deliberately small and interpretable: it isolates the effect of
+# the physics weight (the gray-box trade-off) and of network capacity, which is
+# what matters for a first version.  Run it with:
+#   python -m pinn_gray_box.cli tune --grid configs/grid.yaml --epochs 120 --train-best
+
+epochs: 120
+
+trials:
+  - name: data_only
+    loss:
+      lambda_physics: 0.0
+      lambda_bounds: 0.0
+
+  - name: physics_soft
+    loss:
+      lambda_physics: 0.5
+
+  - name: physics_base
+    loss:
+      lambda_physics: 2.0
+
+  - name: physics_very_strong
+    loss:
+      lambda_physics: 8.0
+
+  - name: physics_base_wide
+    loss:
+      lambda_physics: 2.0
+    model:
+      hidden_layers: [64, 64, 64]
+
+  - name: low_lr_physics
+    train:
+      learning_rate: 0.0005
+    loss:
+      lambda_physics: 2.0

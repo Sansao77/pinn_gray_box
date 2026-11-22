@@ -1,0 +1,55 @@
+# Base configuration for the first PINN gray-box version.
+# Every value here is logged to MLflow as a run parameter.
+
+data:
+  raw_path: data/brutos/dataset.csv
+  start: "2022-11-01"
+  end: "2024-02-21"
+  lhv_bounds: [7000.0, 10500.0]
+  pull_bounds: [200.0, 1500.0]
+  temp_bounds: [200.0, 1750.0]
+  min_q_ng_mw: 5.0
+  interp_limit_hours: 2.0
+  temp_smooth_samples: 5
+  train_frac: 0.70
+  val_frac: 0.15
+  test_frac: 0.15
+
+model:
+  hidden_layers: [32, 32]
+  activation: tanh
+  cp_mj_per_k: 1500.0
+  eta_el: 1.0
+  eta_c_init: 0.45
+  h_u_init: 2000.0
+  q0_init: 8.0
+  t_ref_c: 1150.0
+  dropout: 0.0
+
+loss:
+  lambda_physics: 2.0
+  lambda_bounds: 1.0
+  lambda_temp: 0.2
+  eta_c_bounds: [0.30, 0.60]
+  h_u_bounds: [1500.0, 3000.0]
+
+train:
+  epochs: 150
+  batch_size: 512
+  learning_rate: 0.001
+  weight_decay: 0.00001
+  grad_clip: 5.0
+  seed: 42
+  lr_min_frac: 0.02
+  eval_every: 5
+  num_workers: 0
+
+tracking:
+  tracking_uri: http://127.0.0.1:5000
+  experiment: pinn_gray_box
+  run_name: pinn-v1
+  log_model: true
+  register_model: false
+  registered_model_name: pinn_gray_box_furnace
+
+output_dir: artifacts/runs

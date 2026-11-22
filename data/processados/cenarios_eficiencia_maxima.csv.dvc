@@ -1,0 +1,5 @@
+outs:
+- md5: be91c9ccb9cc71137f31bf93a3b18ecf
+  size: 1148
+  hash: md5
+  path: cenarios_eficiencia_maxima.csv

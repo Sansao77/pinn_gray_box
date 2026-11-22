@@ -1,0 +1,5 @@
+outs:
+- md5: 6f0a01147ea3510cb467925a536ce7f2
+  size: 889
+  hash: md5
+  path: kpis_mensais_cegn_co2.csv

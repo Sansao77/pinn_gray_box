@@ -1,0 +1,5 @@
+outs:
+- md5: bf97f3dfc2dc8b5db3198f7bd2338b59
+  size: 2501
+  hash: md5
+  path: tabela11_projeto_real.csv

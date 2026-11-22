@@ -1,0 +1,5 @@
+outs:
+- md5: 158ab33fcf4dcf1ad6d370cbf57a4f68
+  size: 86559
+  hash: md5
+  path: daily_sample.csv
