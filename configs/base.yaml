@@ -39,6 +39,7 @@ train:
   learning_rate: 0.001
   weight_decay: 0.00001
   grad_clip: 5.0
+  physics_lr_multiplier: 50.0
   seed: 42
   lr_min_frac: 0.02
   eval_every: 5
