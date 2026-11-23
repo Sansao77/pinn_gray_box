@@ -21,7 +21,12 @@ pinn-gray-box = "pinn_gray_box.cli:main"
 dev = [
     "dvc[gdrive,s3]>=3.67.1",
     "pyopenssl>=26.4.0",
+    "pytest>=8.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
 
 [build-system]
 requires = ["hatchling"]

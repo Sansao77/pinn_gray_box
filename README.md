@@ -8,8 +8,8 @@ rastreados no **MLflow**; os dados são versionados com **DVC**.
 
 O objetivo desta versão não é acurácia máxima, e sim responder a uma pergunta:
 **uma rede pequena com física explícita supera o gray-box estacionário e ainda
-entrega parâmetros interpretáveis?** A resposta curta é sim — 40% menos RMSE no
-teste que o baseline linear, com `h_u` implícito de 3,56 GJ/t contra 1,42 GJ/t do
+entrega parâmetros interpretáveis?** A resposta curta é sim — 43% menos RMSE no
+teste que o baseline linear, com `h_u` implícito de 3,41 GJ/t contra 1,42 GJ/t do
 baseline (envelope do artigo: 3,6–6,6 GJ/t).
 
 📄 Documentação: [`docs/arquitetura.md`](docs/arquitetura.md) (como o modelo é
@@ -76,6 +76,9 @@ Dados: 16.275 amostras de 30 min (2022-11 a 2024-02), split **cronológico**
 
 ```
 pinn_gray_box/
+├── .github/workflows/
+│   └── release.yml           # versão por commits → tag + release no GitHub
+├── scripts/release.py        # semver a partir de Conventional Commits
 ├── Makefile                  # setup (DVC) + treino (MLflow) em alvos curtos
 ├── pyproject.toml            # deps, entry point `pinn-gray-box`
 ├── uv.lock                   # lockfile uv
@@ -99,8 +102,17 @@ pinn_gray_box/
 │   ├── evaluate.py           # baseline OLS, métricas, artefatos
 │   ├── plots.py              # curvas, previsto vs. medido, resíduos, sensibilidade
 │   ├── tracking.py           # RunLogger (MLflow) e carregamento de runs
+│   ├── testreport.py         # JUnit → summary.md/report.html + run no MLflow
 │   └── cli.py                # prepare | train | tune | test
-└── artifacts/runs/           # saídas locais por run (ignorado pelo git)
+├── tests/
+│   ├── conftest.py           # fixtures com dados sintéticos (sem dataset/MLflow)
+│   ├── test_physics.py       # resíduo do balanço e penalidade de bounds
+│   ├── test_model.py         # autograd dT/dt, parâmetros físicos, determinismo
+│   ├── test_envelope.py      # inclinação implícita de pull e envelope 3,6–6,6
+│   └── test_testreport.py    # relatório de testes (inclusive o caminho de falha)
+└── artifacts/
+    ├── runs/                 # saídas locais por run (ignorado pelo git)
+    └── test_reports/         # junit.xml, summary.md, report.html (idem)
 ```
 
 ---
@@ -144,6 +156,7 @@ uv sync --all-groups
 | `make dataset` | reconstrói `data/processados/pinn_v1_dataset.parquet`, imprime diagnósticos e versiona com `dvc add` |
 | `make train` | treina `configs/base.yaml` e loga no MLflow |
 | `make tune` | roda o grid, escolhe por validação e treina a melhor config |
+| `make tests` | roda a suíte pytest e registra o relatório local + run no MLflow |
 | `make test RUN_ID=...` | recarrega um run do MLflow e reavalia no split de teste |
 | `make data-status` / `make data-push` | estado do DVC / envia novos artefatos |
 | `make pipeline` | `setup` + `dataset` + `tune` |
@@ -167,22 +180,73 @@ Adicione `--no-mlflow` para rodar offline (nada é logado).
 
 ## Resultados da v1
 
-Run final: `7092a32bade14514b0bac1ac07f96885` (`best-physics_base_wide`,
+Run final: `7e246d522bef4bfd847c79ffb2d4896a` (`best-physics_base_wide`,
 experimento `pinn_gray_box`).
 
 | Split | PINN RMSE | Baseline OLS RMSE | PINN viés |
 |---|---|---|---|
-| treino | 2,01 MW | 2,60 MW | +0,08 MW |
-| validação | 2,53 MW | 3,61 MW | −0,87 MW |
-| teste | 3,59 MW | 5,98 MW | −3,00 MW |
+| treino | 1,85 MW | 2,60 MW | +0,03 MW |
+| validação | 2,53 MW | 3,61 MW | −0,93 MW |
+| teste | 3,40 MW | 5,98 MW | −2,83 MW |
 
-Parâmetros: `η_c(1150 °C) = 0,559`, `h_u = 1988 MJ/t`, `Q_0 = 11,9 MW`
-(+1,21 MW/ano), inclinação implícita de pull = 3,56 GJ/t.
+Parâmetros: `η_c(1150 °C) = 0,576`, `h_u = 1965 MJ/t`, `Q_0 = 13,2 MW`
+(+0,68 MW/ano), inclinação implícita de pull = 3,41 GJ/t.
 
-O viés de −3 MW no teste vem de uma mudança de regime: boosting ligado em 93,6%
+O viés de −2,8 MW no teste vem de uma mudança de regime: boosting ligado em 93,6%
 do teste contra 24,2% do treino, com pull médio 27% maior. O modelo acerta a
 inclinação e erra o nível de um regime que nunca viu — análise completa em
 [`docs/treinamento_resultados.md`](docs/treinamento_resultados.md).
+
+---
+
+## Testes
+
+```bash
+make tests        # 27 casos, ~3 s
+```
+
+Os testes cobrem o sinal/unidades do resíduo físico, a derivada `dT/dt` do
+autograd contra diferenças finitas, a linearidade de `η_c(T)`, o determinismo do
+treino e o envelope de inclinação de pull. Nada depende do dataset real ou do
+MLflow: as fixtures montam uma janela sintética.
+
+Os resultados ficam em dois lugares:
+
+- **local** — `artifacts/test_reports/report.html` (abra no navegador),
+  `summary.md`, `junit.xml` e `test_summary.json`;
+- **MLflow** — um run com tag `stage=tests` no experimento `pinn_gray_box`,
+  com as contagens em `tests_passed` / `tests_failed` / `tests_skipped` e os
+  quatro arquivos em `tests/`.
+
+Foi esse teste de derivada que expôs um fator `t_std` aplicado duas vezes em
+`C_p·dT/dt` (RMSE de teste foi de 3,59 para 3,40 MW após a correção).
+
+---
+
+## Versionamento (releases)
+
+O workflow `.github/workflows/release.yml` roda a cada push em `main`/`master`
+(também pode ser disparado à mão em *Actions → release → Run workflow*):
+
+1. `scripts/release.py` lê a última tag `vX.Y.Z` e classifica os commits desde
+   então pelos prefixos de Conventional Commits;
+2. calcula a próxima versão — `BREAKING CHANGE` sobe a *minor* (em 0.x) ou a
+   *major* (a partir de 1.0), `feat` sobe a *minor* (ou *patch* em 0.x), `fix` e
+   `perf` sobem a *patch*; `docs`/`chore`/`test`/`ci` sozinhos não abrem release;
+3. grava a versão no `pyproject.toml`, roda `uv build` (sdist + wheel);
+4. commita `chore(release): vX.Y.Z [skip ci]`, cria a tag anotada e publica a
+   release no GitHub com as notas geradas e os dois artefatos anexados.
+
+A primeira execução (sem tags) publica `v0.1.0`, a versão atual do
+`pyproject.toml`. Para conferir o que sairia antes de enviar:
+
+```bash
+python scripts/release.py
+```
+
+O push de volta para `main` usa o `GITHUB_TOKEN`; se a branch estiver protegida,
+libere o push do `github-actions[bot]` (ou remova esse passo e deixe só a tag e a
+release).
 
 ---
 

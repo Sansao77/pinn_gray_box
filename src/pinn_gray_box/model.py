@@ -126,9 +126,12 @@ class PINNGrayBox(nn.Module):
                 create_graph=True,
                 retain_graph=True,
             )
-            # Feature 0 of x is the normalised time; undo the z-scoring and
-            # convert the gradient w.r.t. hours into K/h.
-            dtemp_dt = grad[:, 0] * self.t_std / phys["t_scale_h"]
+            # ``t_hat_c`` is already in degC, so the gradient is K per
+            # normalised-time unit: dividing by the time scale gives K/h.  Do not
+            # multiply by ``t_std`` here -- that factor is already inside the
+            # gradient and applying it twice inflated C_p dT/dt by ~one order of
+            # magnitude (caught by tests/test_model.py).
+            dtemp_dt = grad[:, 0] / phys["t_scale_h"]
 
         eta_c = self.eta_c(phys["t_bath_c"])
         q0 = self.q0_mw(phys["t_years"])

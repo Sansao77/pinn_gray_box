@@ -27,6 +27,7 @@ GRID_EPOCHS ?= 120
 RUN_ID    ?=
 RUN_NAME  ?=
 DATASET   ?= data/processados/pinn_v1_dataset.parquet
+TESTS_DIR ?= artifacts/test_reports
 
 MLFLOW_URI ?= http://127.0.0.1:5000
 export MLFLOW_TRACKING_URI := $(MLFLOW_URI)
@@ -93,6 +94,16 @@ tune: check-venv mlflow-check  ## roda o grid, escolhe por validação e treina 
 test: check-venv mlflow-check  ## reavalia no split de teste um run salvo no MLflow
 	@test -n "$(RUN_ID)" || { echo "uso: make test RUN_ID=<run-id>"; exit 1; }
 	$(PY) -m pinn_gray_box test --run-id $(RUN_ID)
+
+.PHONY: tests
+tests: check-venv  ## roda o pytest e registra o relatório local + run no MLflow
+	@mkdir -p $(TESTS_DIR)
+	@set +e; \
+	$(PY) -m pytest -q --junitxml=$(TESTS_DIR)/junit.xml; \
+	rc=$$?; \
+	$(PY) -m pinn_gray_box.testreport $(TESTS_DIR)/junit.xml; \
+	echo "relatórios: $(TESTS_DIR)/report.html"; \
+	exit $$rc
 
 .PHONY: pipeline
 pipeline: setup dataset tune  ## caminho completo: ambiente + dados + tuning + treino
