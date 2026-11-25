@@ -1,31 +1,28 @@
-# Arquitetura — PINN gray-box v1
+# Arquitetura — PINN gray-box v0.5.0
 
 Este documento descreve **como o modelo está montado**: o que veio do artigo
 gray-box, o que foi acrescentado para virar uma PINN, como os dados entram, quais
 equações a rede precisa satisfazer e por que cada peça existe. O treinamento, os
 resultados e os testes estão em [`treinamento_resultados.md`](treinamento_resultados.md).
 
-Versão: `0.1.0` — primeira versão, deliberadamente pequena e interpretável.
+Versão: `0.5.0` — backbone temporal, temperatura do banho **medida** no balanço.
 
 ---
 
-## 1. Objetivo da v1
+## 1. O que mudou da v0.1.0 para cá
 
-O artigo gray-box identifica o consumo de gás do forno float com um balanço
-**estacionário** e um punhado de parâmetros globais (`η_c`, `Q_0`, inclinação de
-pull `h_u`). Esse modelo é transparente, mas não representa transientes: qualquer
-mudança de regime (boosting, parada de pull, variação de composição) aparece como
-erro.
+A v0.1.0 mostrou que a hipótese vale a pena: RMSE de teste 43,1% abaixo do
+baseline OLS e inclinação de pull implícita em 3,41 GJ/t, perto do envelope
+teórico de 3,6–6,6 GJ/t. Também expôs duas limitações **estruturais**, e é
+exatamente isso que a v0.5.0 ataca:
 
-A v1 testa uma hipótese específica:
+| Limitação na v0.1.0 | Consequência | Mudança na v0.5.0 |
+|---|---|---|
+| `T̂_bath` era uma segunda saída da rede e `dT/dt` vinha de `autograd` | o erro de reconstrução da temperatura inflava `L_physics` | `T_bath` **medido** e `dT/dt` por diferenças finitas na série; sem cabeça de temperatura |
+| MLP ponto a ponto (~9 mil parâmetros) | nenhuma memória além de `C_p·dT/dt` instantâneo; sem histerese térmica | janelas deslizantes de 48 amostras e backbone temporal causal (TCN ou GRU) |
 
-> Uma rede neural pequena, obrigada a respeitar o **balanço diferencial** de
-> energia do forno, aprende o `Q̂_NG` melhor que o gray-box estacionário e
-> **continua interpretável** — os parâmetros físicos identificados (`η_c(T)`,
-> `h_u`, `Q_0(t)`) precisam sair da faixa plausível da literatura.
-
-Se essa hipótese não se sustentar, o esforço de v2 muda de direção. Por isso a v1
-prioriza estrutura explícita e rastreabilidade (MLflow) em vez de capacidade.
+O alvo continua o mesmo — prever `Q̂_NG` —, mas agora o resíduo do balanço só
+pode errar por causa do gás, não por causa da temperatura.
 
 ---
 
@@ -44,18 +41,38 @@ banho térmico acumula energia:
 C_p · dT_bath/dt = η_c(T) · Q_NG + η_el · P_B − Q_0(t) − h_u · ṁ        (1)
 ```
 
-Todos os termos em MW (`C_p·dT/dt` em MJ/K × K/h ÷ 3600). A rede não resolve a
-EDO: ela **prevê** `Q̂_NG` e `T̂_bath`, e o resíduo de (1) vira termo de perda.
-A derivada `dT/dt` sai de `torch.autograd.grad` em relação à coluna de tempo — é
-o que caracteriza a PINN e o que obriga a rede a produzir uma trajetória de
-temperatura fisicamente coerente, não apenas um ajuste ponto a ponto.
+Todos os termos em MW (`C_p·dT/dt` em MJ/K × K/h ÷ 3600). O resíduo de (1) é a
+perda física:
 
-Consequência de projeto: `T_bath` é uma **segunda saída** da rede. Sem ela não
-existe `dT/dt` diferenciável.
+```
+L_physics = (1/N) Σ | C_p · dT_bath,medido/dt
+                       − [ η_c(T) · Q_NG + η_el · P_B − Q_0(t) − h_u · ṁ ] |² / q_std²
+```
+
+### `dT/dt` medido, não reconstruído
+
+`dT_bath,medido/dt` é calculado com `numpy.gradient` sobre a série de termopar
+**do próprio split** (diferenças centrais no interior, unilaterais nas pontas),
+em K/h:
+
+```python
+finite_difference_per_hour(t_bath_c, t_hours)   # -> K/h
+```
+
+Isso é uma escolha central da v0.5.0:
+
+- o resíduo passa a ser uma função apenas de `Q̂_NG` (e dos parâmetros físicos),
+  então o gradiente de `L_physics` não empurra a rede a "explicar" a temperatura;
+- o erro de truncamento é O(dt²) e é testado (`tests/test_data.py`): numa senoide
+  de 24 h, cada metade do passo reduz o erro ~4×;
+- não existe mais `autograd` no caminho físico, o que também deixa o `forward`
+  mais barato.
+
+O preço: a derivada herda o ruído do termopar (mitigado pela mediana móvel de 5
+amostras no `data.py`) e não é diferenciável em relação aos pesos — o que é
+irrelevante, já que ela é um dado de entrada.
 
 ### Parâmetros dinâmicos
-
-O artigo usa constantes; a especificação da v1 pede dependência explícita:
 
 | Parâmetro | Forma | Interpretação |
 |---|---|---|
@@ -64,12 +81,11 @@ O artigo usa constantes; a especificação da v1 pede dependência explícita:
 | `h_u` | escalar aprendível | entalpia útil por tonelada de vidro |
 
 `η_c` e `h_u` ficam **sem clamp**: os limites são impostos por penalidade ReLU
-(seção 4). Assim o valor identificado é inspecionável — se o modelo quiser sair da
-faixa, a perda acusa, em vez de o `clamp` esconder o problema.
+(seção 5). Assim o valor identificado é inspecionável.
 
 ---
 
-## 3. Dados e features
+## 3. Dados, janelas e splits
 
 `data/brutos/dataset.csv` (121.435 linhas brutas, 90 colunas de tags) é reduzido a
 amostras de 30 min entre 2022-11-01 e 2024-02-21:
@@ -85,76 +101,93 @@ amostras de 30 min entre 2022-11-01 e 2024-02-21:
 Resultado: **16.275 amostras**, split cronológico 70/15/15 com embargo de 6
 amostras (3 h) nas fronteiras → 11.392 / 2.435 / 2.436.
 
-### Entradas (5)
+### Entradas (5 features por passo)
 
 | Feature | Origem | Papel |
 |---|---|---|
-| `t_hours` | horas desde o início | tendência e `dT/dt` |
+| `t_hours` | horas desde o início | tendência e taxa temporal |
 | `pull_tph` | `extraction_ton` / 24 | carga térmica de saída |
 | `p_b_mw` | `boost_me_kw + boost_hs_kw` | energia elétrica injetada |
 | `t_crown_c` | mediana do terço mais quente dos termopares | perda pela coroa |
 | `t_bath_c` | mediana do terço mais frio dos termopares | estado térmico do banho |
 
 A separação coroa/banho por tercis das medianas reproduz o critério do artigo (não
-é uma escolha arbitrária de sensor): coroa = termopares mais quentes, banho = mais
-frios.
+é uma escolha arbitrária de sensor).
 
-### Alvos
+### Janelas deslizantes
 
-- `q_ng_mw = gas_nm3h · LHV · 4,1868 / 3600 / 1000` — potência de gás (MW);
-- `t_bath_c` — usado tanto como feature quanto como alvo de reconstrução.
+Cada amostra de treino é uma janela `(window_length, 5)`, com
+`window_length = 48` (24 h) e `stride = 1` — valor vencedor do tuning, também
+usado em `configs/base.yaml`; as rodadas testaram 24 (12 h) e 48 antes de fixar:
 
-Sanidade do pipeline: SNCG recalculado = 1.423,7 kcal/kg contra 1.425,0 da tag
-oficial (0,09% de desvio). Qualquer erro de unidade no gás apareceria aqui.
+```
+x[b] = features[t−47 … t]        →  rede  →  Q̂_NG(t)
+```
+
+- a janela é **causal**: o alvo é a potência do último passo, então nenhum passo
+  futuro entra na predição;
+- as janelas são construídas **dentro de cada split** (`make_windowed_tensors`
+  recebe só o bloco); as primeiras `window_length−1` linhas de val/teste são
+  aquecimento e não são avaliadas, portanto nenhuma janela atravessa a fronteira
+  treino→validação→teste;
+- o embargo de 3 h entre blocos continua valendo, redundante mas barato;
+- dentro de um mesmo split as janelas se sobrepõem — isso é o esperado, e não
+  vaza informação entre splits.
+
+Alvos e diagnóstico ficam no **último passo** da janela: `q_ng_mw`, `t_bath_c`,
+`pull_tph`, `p_b_mw`, `t_years` e `d_temp_dt`. `Tensors.row_index` guarda a linha
+de origem de cada janela, e é isso que permite alinhar predições, baseline e
+figuras com o frame original.
 
 Normalização: `Standardizer` (z-score) ajustado **só no treino** e serializado
-junto do modelo. `t_hours` mantém a escala em horas para que a derivada
-autograd volte em K/h sem constantes mágicas.
+junto do modelo.
 
 ---
 
 ## 4. Estrutura do modelo
 
 ```
-entradas (5, normalizadas)
+janela (24 × 5, normalizada)
         │
-   MLP tanh [32, 32]          ← backbone compartilhado
-        ├── head_q → Q̂_NG  (z-score → MW)
-        └── head_t → T̂_bath (z-score → °C) ──autograd──▶ dT/dt
-                                                          │
-   η_c(T), Q_0(t), h_u ────────────────────────────────────┤
-                                                          ▼
-                                    resíduo de (1)  → L_physics
+   backbone temporal causal           ← config.model.backbone
+        │   tcn: 3 blocos dilatados (d = 1, 2, 4), 32 canais, kernel 3
+        │   gru: 1 camada, 48 unidades
+        ▼
+   representação do último passo
+        │
+   MLP tanh [32, 32]  →  head_q → Q̂_NG (z-score → MW)
+
+   η_c(T), Q_0(t), h_u ──────┐
+   dT_bath,medido/dt (dado) ─┴─▶ resíduo de (1) → L_physics
 ```
 
-- **Backbone**: MLP `tanh`, 3 camadas de 64 neurônios no modelo final
-  (8.839 parâmetros), Xavier uniforme, bias zero. `configs/base.yaml` traz 32×32
-  como padrão econômico; o grid escolheu a variante wide por validação (ver doc de
-  treinamento). Redes nessa faixa de tamanho treinam em segundos em CPU.
-- **Duas cabeças lineares**: `Q̂_NG` e `T̂_bath`, ambas normalizadas por buffers
-  (`q_mean`, `q_std`, `t_mean`, `t_std`) registrados no `state_dict`, então o
-  checkpoint carrega a normalização junto.
+- **TCN causal**: cada bloco é `pad(left) → Conv1d(dilatada) → tanh` com conexão
+  residual 1×1. O padding é só à esquerda, então a convolução nunca olha o futuro.
+  Com 3 blocos e kernel 3, o campo receptivo é 15 amostras (7,5 h) — dentro da
+  janela de 48, que é muito maior que ele.
+- **GRU causal**: alternativa recorrente (`gru_hidden = 48`), usada no grid para
+  comparar memória convolucional e recorrente.
+- **Cabeça**: MLP `tanh` [32, 32] + linear, ~9 mil parâmetros no total (mesma
+  ordem da v0.1.0 — a capacidade extra vem da janela, não de largura).
+- **Buffers**: `q_mean`/`q_std` no `state_dict`; o checkpoint carrega a
+  normalização junto.
 - **Cinco parâmetros físicos**: `eta_c_base`, `eta_c_slope`, `h_u`, `q0_raw`
-  (softplus garante `Q_0 > 0`), `q0_trend`. Inicializados em valores de
-  literatura: `η_c = 0,45`, `h_u = 2000 MJ/t`, `Q_0 = 8 MW`.
-- **Autograd**: `dT/dt` vem do gradiente da soma de `T̂` em relação à feature 0,
-  desfazendo o z-score (`· t_std / t_scale_h`). `create_graph=True` é obrigatório:
-  a derivada é usada dentro da perda e precisa ser diferenciável outra vez.
+  (softplus garante `Q_0 > 0`), `q0_trend`, inicializados em `η_c = 0,45`,
+  `h_u = 2000 MJ/t`, `Q_0 = 8 MW`.
 
 ### Perdas
 
 | Termo | Fórmula | Peso padrão |
 |---|---|---|
-| `L_data` | MSE normalizado de `Q̂_NG` e `T̂` | 1 |
+| `L_data` | MSE normalizado de `Q̂_NG` no último passo | 1 |
 | `L_physics` | média do quadrado do resíduo de (1) / `q_std²` | `λ_physics = 2` |
 | `L_bounds` | `ReLU(0,30−η_c)/0,30 + ReLU(η_c−0,60)/0,60 + idem para h_u ∈ [1500, 3000]` | `λ_bounds = 1` |
-| `L_temp` | consistência suave de `T̂` com a temperatura medida | `λ_temp = 0,2` |
 
-`L_total = L_data + λ_physics·L_physics + λ_bounds·L_bounds + λ_temp·L_temp`
+`L_total = L_data + λ_physics·L_physics + λ_bounds·L_bounds`
 
-O resíduo é normalizado por `q_std²` e as violações de bound são divididas pelos
-próprios limites, senão `λ` misturaria unidades (MW², adimensional, MJ/t) e o
-ajuste de um peso quebraria os outros termos.
+`λ_temp` e a perda de temperatura **deixaram de existir**: não há `T̂` para
+comparar. O resíduo é normalizado por `q_std²` e as violações de bound são
+divididas pelos próprios limites, senão `λ` misturaria unidades.
 
 ---
 
@@ -162,11 +195,11 @@ ajuste de um peso quebraria os outros termos.
 
 | Arquivo | Responsabilidade |
 |---|---|
-| `config.py` | dataclasses de configuração, merge de overrides, validação |
-| `data.py` | limpeza, features físicas, bandas de termopar, `Standardizer`, split temporal |
-| `physics.py` | `balance_residual` (Eq. 1) e `bounds_penalty` |
-| `model.py` | `PINNGrayBox`: MLP + cabeças + parâmetros físicos + autograd |
-| `train.py` | tensores, loop de treino, seleção por validação, avaliação |
+| `config.py` | dataclasses de configuração, merge de overrides, `prune_payload` para runs antigas |
+| `data.py` | limpeza, features físicas, bandas de termopar, `Standardizer`, `finite_difference_per_hour`, split temporal |
+| `physics.py` | `balance_residual` (Eq. 1), `bounds_penalty`, envelope de pull |
+| `model.py` | `PINNGrayBox`: backbones TCN/GRU + cabeça + parâmetros físicos |
+| `train.py` | `make_windowed_tensors`, loop de treino, seleção por validação, avaliação |
 | `evaluate.py` | baseline OLS gray-box, métricas, artefatos de avaliação |
 | `plots.py` | curvas de perda, previsto vs. medido, resíduos, sensibilidade, paridade |
 | `tracking.py` | `RunLogger` (MLflow + no-op), log/carregamento do modelo |
@@ -180,38 +213,54 @@ servidor.
 
 ## 6. Decisões e alternativas descartadas
 
-**Não é um neural ODE.** Um solver de EDO acoplado daria trajetórias exatas, mas
-exige integração sequencial (lenta) e um modelo de estado completo, que a v1 não
-tem. A escolha foi prever `T̂` e penalizar a derivada — o "gradiente da física"
-entra como regularizador, não como restrição dura.
+**Janela causal com alvo no último passo**, em vez de previsão de toda a janela.
+Prever todos os passos daria mais sinal por janela, mas acoplaria o alvo a
+contextos de treino que a avaliação não tem (o início de cada split) e complicaria
+o alinhamento com o baseline. Um alvo por janela mantém a métrica comparável.
 
-**`h_u` sem clamp.** Ver seção 2: limites via penalidade, para que o valor
+**TCN antes de neural ODE.** A especificação permitia TCN, LSTM/GRU ou neural ODE.
+Um ODE acoplado exigiria integração sequencial e um estado físico completo (massa,
+composição, regeneradores) que o dataset não tem — o modelo seria mais caro e não
+mais identificável. O TCN entrega memória de 7,5 h com convoluções baratas em CPU;
+a GRU fica no grid como contraponto recorrente.
+
+**`dT/dt` por diferenças finitas, não spline.** `numpy.gradient` é exato em rampas,
+converge O(dt²) e não introduz nós/suavização extra além da mediana móvel já
+aplicada. Uma spline suavizada só se justificaria com cadência irregular severa.
+
+**Sem clamp em `η_c` e `h_u`**: limites via penalidade, para que o valor
 identificado seja auditável.
 
 **Learning rate separado para parâmetros físicos** (`physics_lr_multiplier = 50`).
 Os cinco escalares recebem gradientes ordens de grandeza menores que os pesos da
-rede (agem amostra a amostra num termo suave). Sem o multiplicador, `h_u` ficava
-congelado no valor inicial — efeito observado e corrigido.
+rede. Sem o multiplicador, `h_u` ficava congelado no valor inicial — efeito
+observado e corrigido na v0.1.0, mantido aqui.
 
 **Split cronológico com embargo.** Split aleatório vazaria estado térmico entre
 treino e teste (autocorrelação de horas), inflando as métricas.
 
 **Modelo salvo em `pickle`.** O `forward` recebe um dicionário de grandezas
-físicas e usa autograd, então o formato `pt2` do MLflow exigiria `input_example`
-artificial e travaria o grafo. `pickle` preserva o comportamento exato.
+físicas, então o formato `pt2` do MLflow exigiria `input_example` artificial.
+`pickle` preserva o comportamento exato.
 
 ---
 
-## 7. Limitações estruturais da v1
+## 7. Limitações conhecidas da v0.5.0
 
-- **Capacidade baixa por escolha**: ~9 mil parâmetros não representam histerese
-  nem dinâmica de ordem superior; o termo `C_p·dT/dt` é a única memória do
-  modelo.
-- **`T_bath` reconstruído, não medido**: o erro de `T̂` entra direto na derivada e
-  portanto no resíduo. Em janelas com termopar ruidoso, `L_physics` fica otimista.
 - **`C_p` e `η_el` fixos** (1500 MJ/K e 1,0), herdados do artigo; não são
-  identificados nesta versão.
+  identificados nesta versão. É a maior fonte de erro sistemático na inclinação
+  implícita (`h_u/η_c`).
+- **`dT/dt` herda o ruído do termopar**: a mediana móvel reduz, mas não elimina;
+  a variância da derivada cresce com `1/dt`.
+- **Campo receptivo de 15 amostras** no TCN padrão: só 7,5 h de contexto chegam
+  à predição, mesmo com janela de 24 h — a janela maior ajuda porque desloca o
+  alinhamento da fase, não porque toda ela é lida. Aumentar dilatações/camadas é
+  o caminho.
 - **Bandas de termopar por tercis** assumem que a ordenação relativa dos sensores
   não muda — razoável, mas sensível a troca/calibração de termopar.
 - **Sem incerteza**: as saídas são pontuais; não há quantificação de incerteza
   epistêmica nem intervalo de confiança nos parâmetros identificados.
+- **Runs da v0.1.0 não são recarregáveis** por `make test RUN_ID=...`: a
+  arquitetura e o `state_dict` mudaram. O `cmd_test` ignora chaves de config que
+  não existem mais (`prune=True`), mas os pesos antigos não encaixam no modelo
+  novo.

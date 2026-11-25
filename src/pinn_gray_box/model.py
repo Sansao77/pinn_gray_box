@@ -1,14 +1,27 @@
-"""PINN architecture: a small MLP plus parametric gray-box physics heads.
+"""PINN architecture (v0.5.0): a temporal backbone plus gray-box physics heads.
 
-The network maps the five measured inputs
+The model reads a sliding window of measurements
 
-    [t, mdot, P_B, T_crown, T_bath]
+    (batch, window_length, [t, mdot, P_B, T_crown, T_bath])
 
-to the estimated natural-gas power ``Q_NG`` and to a reconstructed bath
-temperature ``T_bath``.  The second output is what makes the accumulation term
-``C_p dT/dt`` differentiable with respect to time.  Two physics parameters are
-learned alongside the network: a temperature-dependent combustion efficiency
-``eta_c(T)`` and a drifting structural loss ``Q_0(t)``.
+and estimates the natural-gas power ``Q_NG`` of the window's **last** sample.
+The backbone is either a causal TCN (dilated convolutions) or a causal GRU, so
+the prediction of a sample may depend on its past but never on its future.
+
+Two changes with respect to v0.1.0:
+
+* there is no reconstructed bath-temperature output any more.  ``dT_bath/dt`` in
+  the energy balance is the finite difference of the *measured* thermocouple
+  series (see ``data.finite_difference_per_hour``), which decouples the
+  reconstruction error from the thermodynamic residual;
+* the pointwise MLP was replaced by the temporal backbones above, so the
+  thermal hysteresis of the glass bath is represented by the window instead of
+  only by the instantaneous ``C_p dT/dt`` term.
+
+The gray-box parameters ``eta_c(T)`` and ``Q_0(t)`` are still learned jointly
+with the network and stay unconstrained: the bounds are enforced by the soft
+ReLU penalty, so the identified values can be inspected instead of being
+clipped silently.
 """
 
 from __future__ import annotations
@@ -30,6 +43,8 @@ ACTIVATIONS = {
 
 
 class MLP(nn.Module):
+    """Small feed-forward head (also the v0.1.0 backbone, kept for the head)."""
+
     def __init__(self, in_dim: int, hidden: list[int], activation: str, dropout: float = 0.0):
         super().__init__()
         act = ACTIVATIONS[activation]
@@ -54,15 +69,83 @@ class MLP(nn.Module):
         return self.body(x)
 
 
+class CausalConvBlock(nn.Module):
+    """Dilated convolution that only looks at the past (left padding)."""
+
+    def __init__(self, c_in: int, c_out: int, kernel_size: int, dilation: int, dropout: float):
+        super().__init__()
+        self.pad = nn.ConstantPad1d(((kernel_size - 1) * dilation, 0), 0.0)
+        self.conv = nn.Conv1d(c_in, c_out, kernel_size, dilation=dilation)
+        self.act = nn.Tanh()
+        self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+        nn.init.xavier_uniform_(self.conv.weight)
+        nn.init.zeros_(self.conv.bias)
+        self.residual = nn.Conv1d(c_in, c_out, 1) if c_in != c_out else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.conv(self.pad(x))
+        return self.dropout(self.act(out + self.residual(x)))
+
+
+class TCN(nn.Module):
+    """Causal Temporal Convolutional Network over ``(batch, window, features)``."""
+
+    def __init__(self, in_dim: int, channels: list[int], kernel_size: int, dropout: float):
+        super().__init__()
+        blocks: list[nn.Module] = []
+        last = in_dim
+        for i, width in enumerate(channels):
+            blocks.append(CausalConvBlock(last, width, kernel_size, dilation=2**i, dropout=dropout))
+            last = width
+        self.blocks = nn.Sequential(*blocks)
+        self.out_dim = last
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # (B, W, F) -> (B, F, W), convolve, keep the last (current) timestep.
+        hidden = self.blocks(x.transpose(1, 2))
+        return hidden[:, :, -1]
+
+
+class GRUNet(nn.Module):
+    """Causal GRU over ``(batch, window, features)``; returns the last state."""
+
+    def __init__(self, in_dim: int, hidden: int, layers: int, dropout: float):
+        super().__init__()
+        self.gru = nn.GRU(
+            in_dim,
+            hidden,
+            num_layers=layers,
+            batch_first=True,
+            dropout=dropout if layers > 1 else 0.0,
+        )
+        self.out_dim = hidden
+        self.dropout = nn.Dropout(dropout) if dropout > 0 else nn.Identity()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        _, state = self.gru(x)
+        return self.dropout(state[-1])
+
+
+def build_backbone(cfg: ModelConfig, in_dim: int) -> nn.Module:
+    kind = cfg.backbone.lower()
+    if kind == "tcn":
+        return TCN(in_dim, list(cfg.tcn_channels), cfg.tcn_kernel_size, cfg.dropout)
+    if kind == "gru":
+        return GRUNet(in_dim, cfg.gru_hidden, cfg.gru_layers, cfg.dropout)
+    raise ValueError(f"Unknown backbone '{cfg.backbone}': expected 'tcn' or 'gru'")
+
+
 class PINNGrayBox(nn.Module):
     """Physics-informed gray-box model of the float glass furnace."""
 
     def __init__(self, model_cfg: ModelConfig):
         super().__init__()
         self.cfg = model_cfg
-        self.backbone = MLP(5, model_cfg.hidden_layers, model_cfg.activation, model_cfg.dropout)
-        self.head_q = nn.Linear(self.backbone.out_dim, 1)
-        self.head_t = nn.Linear(self.backbone.out_dim, 1)
+        self.backbone = build_backbone(model_cfg, 5)
+        self.head = MLP(
+            self.backbone.out_dim, model_cfg.hidden_layers, model_cfg.activation, model_cfg.dropout
+        )
+        self.head_q = nn.Linear(self.head.out_dim, 1)
 
         # Learnable gray-box parameters, initialised at literature-plausible
         # values.  They stay unconstrained on purpose: the bounds are enforced by
@@ -74,18 +157,14 @@ class PINNGrayBox(nn.Module):
         self.q0_raw = nn.Parameter(torch.tensor(_inv_softplus(model_cfg.q0_init)))
         self.q0_trend = nn.Parameter(torch.zeros(1))  # MW per year
 
-        # Normalisation of the targets, filled by ``set_scalers``.
+        # Normalisation of the target, filled by ``set_scalers``.
         self.register_buffer("q_mean", torch.zeros(1))
         self.register_buffer("q_std", torch.ones(1))
-        self.register_buffer("t_mean", torch.zeros(1))
-        self.register_buffer("t_std", torch.ones(1))
 
     # ------------------------------------------------------------------ #
-    def set_scalers(self, q_mean: float, q_std: float, t_mean: float, t_std: float) -> None:
+    def set_scalers(self, q_mean: float, q_std: float) -> None:
         self.q_mean.fill_(q_mean)
         self.q_std.fill_(q_std)
-        self.t_mean.fill_(t_mean)
-        self.t_std.fill_(t_std)
 
     def eta_c(self, t_bath_c: torch.Tensor) -> torch.Tensor:
         """Combustion efficiency as a linear function of bath temperature."""
@@ -96,42 +175,16 @@ class PINNGrayBox(nn.Module):
         return torch.nn.functional.softplus(self.q0_raw) + self.q0_trend * t_years
 
     # ------------------------------------------------------------------ #
-    def forward(
-        self,
-        x: torch.Tensor,
-        phys: dict[str, torch.Tensor],
-        *,
-        t_hours: torch.Tensor,
-        need_grad: bool = True,
-    ) -> dict[str, torch.Tensor]:
-        """Run the network and assemble the residual.
+    def forward(self, x: torch.Tensor, phys: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Run the backbone and assemble the residual.
 
-        ``x`` holds the normalised features; ``phys`` holds every input already
-        converted back to physical units (MW, t/h, degC, hours).
+        ``x`` is the normalised window ``(B, window_length, 5)``; ``phys`` holds
+        the last-step inputs in physical units, including ``d_temp_dt`` -- the
+        finite difference of the *measured* bath temperature, in K/h.
         """
-        if need_grad and not x.requires_grad:
-            x = x.detach().requires_grad_(True)
-        hidden = self.backbone(x)
+        hidden = self.head(self.backbone(x))
         q_hat_norm = self.head_q(hidden).squeeze(-1)
-        t_hat_norm = self.head_t(hidden).squeeze(-1)
-
         q_hat_mw = q_hat_norm * self.q_std + self.q_mean
-        t_hat_c = t_hat_norm * self.t_std + self.t_mean
-
-        dtemp_dt = torch.zeros_like(t_hat_c)
-        if need_grad:
-            (grad,) = torch.autograd.grad(
-                t_hat_c.sum(),
-                x,
-                create_graph=True,
-                retain_graph=True,
-            )
-            # ``t_hat_c`` is already in degC, so the gradient is K per
-            # normalised-time unit: dividing by the time scale gives K/h.  Do not
-            # multiply by ``t_std`` here -- that factor is already inside the
-            # gradient and applying it twice inflated C_p dT/dt by ~one order of
-            # magnitude (caught by tests/test_model.py).
-            dtemp_dt = grad[:, 0] / phys["t_scale_h"]
 
         eta_c = self.eta_c(phys["t_bath_c"])
         q0 = self.q0_mw(phys["t_years"])
@@ -139,7 +192,7 @@ class PINNGrayBox(nn.Module):
             q_ng_mw=q_hat_mw,
             p_b_mw=phys["p_b_mw"],
             pull_tph=phys["pull_tph"],
-            d_temp_dt=dtemp_dt,
+            d_temp_dt=phys["d_temp_dt"],
             eta_c=eta_c,
             q0_mw=q0,
             cp_mj_per_k=self.cfg.cp_mj_per_k,
@@ -148,10 +201,8 @@ class PINNGrayBox(nn.Module):
         )
         return {
             "q_hat_norm": q_hat_norm,
-            "t_hat_norm": t_hat_norm,
             "q_hat_mw": q_hat_mw,
-            "t_hat_c": t_hat_c,
-            "d_temp_dt": dtemp_dt,
+            "d_temp_dt": phys["d_temp_dt"],
             "eta_c": eta_c,
             "q0_mw": q0,
             "residual_mw": terms.residual_mw,

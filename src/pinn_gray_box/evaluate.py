@@ -12,30 +12,37 @@ import torch
 from . import plots
 from .config import Config
 from .model import PINNGrayBox
-from .train import Tensors, evaluate
+from .physics import PULL_SLOPE_ENVELOPE_GJ_PER_T  # noqa: F401  (re-exported: tests and callers use it)
+from .train import Tensors
 
-# Envelope of the theoretical pull slope h_u/eta_c from the article.
-PULL_SLOPE_ENVELOPE_GJ_PER_T = (3.6, 6.6)
+__all__ = [
+    "PULL_SLOPE_ENVELOPE_GJ_PER_T",
+    "predict",
+    "regression_metrics",
+    "fit_graybox_baseline",
+    "baseline_predict",
+    "identified_parameters",
+    "build_artifacts",
+]
 
 
-def predict(model: PINNGrayBox, data: Tensors, t_scale_h: float, batch_size: int = 4096) -> dict[str, np.ndarray]:
-    """Return physical-unit predictions plus the identified parameters, per row."""
+def predict(model: PINNGrayBox, data: Tensors, batch_size: int = 4096) -> dict[str, np.ndarray]:
+    """Return physical-unit predictions plus the identified parameters, per window."""
     model.eval()
     n = len(data)
-    q, t_pred, residual, eta, q0, dtemp = [], [], [], [], [], []
-    for start in range(0, n, batch_size):
-        idx = torch.arange(start, min(start + batch_size, n))
-        batch = data.subset(idx)
-        out = model(batch.x, batch.phys(t_scale_h), t_hours=batch.x[:, 0], need_grad=True)
-        q.append(out["q_hat_mw"].detach())
-        t_pred.append(out["t_hat_c"].detach())
-        residual.append(out["residual_mw"].detach())
-        eta.append(out["eta_c"].detach())
-        q0.append(out["q0_mw"].detach())
-        dtemp.append(out["d_temp_dt"].detach())
+    q, residual, eta, q0, dtemp = [], [], [], [], []
+    with torch.no_grad():
+        for start in range(0, n, batch_size):
+            idx = torch.arange(start, min(start + batch_size, n))
+            batch = data.subset(idx)
+            out = model(batch.x, batch.phys())
+            q.append(out["q_hat_mw"])
+            residual.append(out["residual_mw"])
+            eta.append(out["eta_c"])
+            q0.append(out["q0_mw"])
+            dtemp.append(out["d_temp_dt"])
     return {
         "q_hat_mw": torch.cat(q).numpy(),
-        "t_hat_c": torch.cat(t_pred).numpy(),
         "residual_mw": torch.cat(residual).numpy(),
         "eta_c": torch.cat(eta).numpy(),
         "q0_mw": torch.cat(q0).numpy(),
@@ -87,7 +94,7 @@ def baseline_predict(df: pd.DataFrame, coef: dict[str, float]) -> np.ndarray:
 
 def identified_parameters(model: PINNGrayBox, t_median_c: float) -> dict[str, float]:
     """Report the physics parameters and the implied pull slope."""
-    eta_at_median = float(model.eta_c(torch.tensor(t_median_c)).detach())
+    eta_at_median = float(model.eta_c(torch.tensor([float(t_median_c)])).detach())
     h_u = float(model.h_u.detach())
     implied_slope = h_u / eta_at_median / 1000.0  # MJ/t -> GJ/t
     lo, hi = PULL_SLOPE_ENVELOPE_GJ_PER_T
@@ -112,31 +119,38 @@ def build_artifacts(
     cfg: Config,
     history: dict[str, list[float]],
     out_dir: Path,
-    t_scale_h: float,
+    row_index: dict[str, np.ndarray] | None = None,
 ) -> dict[str, float]:
-    """Write every figure/summary of a run and return the metrics to log."""
+    """Write every figure/summary of a run and return the metrics to log.
+
+    ``row_index`` maps each window to its source row in ``frames[split]``; the
+    splits themselves already carry it (``Tensors.row_index``), so it is only a
+    convenience for callers that reorder windows.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics: dict[str, float] = {}
     preds: dict[str, dict[str, np.ndarray]] = {}
+    scored: dict[str, pd.DataFrame] = {}
 
     for split in ("train", "val", "test"):
         data = splits[split]
-        preds[split] = predict(model, data, t_scale_h)
+        idx = np.asarray(data.row_index.numpy())
+        frame = frames[split].iloc[idx].reset_index(drop=True)
+        scored[split] = frame
+        preds[split] = predict(model, data)
         stats = regression_metrics(data.q_mw.numpy(), preds[split]["q_hat_mw"])
         for key, value in stats.items():
             metrics[f"{split}_{key}_mw"] = value
         metrics[f"{split}_physics_rmse_mw"] = float(np.sqrt(np.mean(preds[split]["residual_mw"] ** 2)))
-        metrics[f"{split}_temp_rmse_c"] = float(
-            np.sqrt(np.mean((preds[split]["t_hat_c"] - data.t_bath_c.numpy()) ** 2))
-        )
         metrics[f"{split}_eta_c_mean"] = float(preds[split]["eta_c"].mean())
         metrics[f"{split}_q0_mw_mean"] = float(preds[split]["q0_mw"].mean())
+        metrics[f"{split}_n_windows"] = float(len(data))
 
-    # --- baseline on the same test set --------------------------------------
+    # --- baseline on the same rows -----------------------------------------
     coef = fit_graybox_baseline(frames["train"])
     for split in ("train", "val", "test"):
-        base = baseline_predict(frames[split], coef)
-        stats = regression_metrics(frames[split]["q_ng_mw"].to_numpy(), base)
+        base = baseline_predict(scored[split], coef)
+        stats = regression_metrics(scored[split]["q_ng_mw"].to_numpy(), base)
         for key, value in stats.items():
             metrics[f"{split}_baseline_{key}_mw"] = value
     metrics["baseline_intercept_mw"] = coef["intercept_mw"]
@@ -152,8 +166,15 @@ def build_artifacts(
     metrics.update({k: v for k, v in params.items()})
     (out_dir / "identified_parameters.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
 
+    test_frame = scored["test"]
     summary = {
         "metrics": {k: round(v, 6) for k, v in metrics.items()},
+        "architecture": {
+            "backbone": cfg.model.backbone,
+            "window_length": cfg.data.window_length,
+            "window_stride": cfg.data.window_stride,
+            "physics_derivative": "finite_difference_of_measured_t_bath",
+        },
         "graybox_baseline_coefficients": coef,
         "identified_parameters": params,
         "best_epoch": history["epoch"][int(np.argmin(history["val_loss_total"]))] if history["epoch"] else None,
@@ -162,20 +183,21 @@ def build_artifacts(
     (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
 
     # --- figures ------------------------------------------------------------
-    plots.loss_curves(history, out_dir / "loss_curves.png") if len(history.get("epoch", [])) > 1 else None
+    if len(history.get("epoch", [])) > 1:
+        plots.loss_curves(history, out_dir / "loss_curves.png")
     test_ts = splits["test"].timestamps
     plots.prediction_series(
         test_ts,
-        frames["test"]["q_ng_mw"].to_numpy(),
+        test_frame["q_ng_mw"].to_numpy(),
         preds["test"]["q_hat_mw"],
         out_dir / "prediction_vs_measured_test.png",
         "Test window: PINN natural gas power vs. measured",
     )
     plots.residual_distribution(
-        frames["test"]["q_ng_mw"].to_numpy() - preds["test"]["q_hat_mw"], out_dir / "residuals_test.png"
+        test_frame["q_ng_mw"].to_numpy() - preds["test"]["q_hat_mw"], out_dir / "residuals_test.png"
     )
     plots.parity_plot(
-        frames["test"]["q_ng_mw"].to_numpy(), preds["test"]["q_hat_mw"], out_dir / "parity_test.png"
+        test_frame["q_ng_mw"].to_numpy(), preds["test"]["q_hat_mw"], out_dir / "parity_test.png"
     )
     plots.parameter_sensitivity(
         splits["test"].t_bath_c.numpy(),
@@ -189,14 +211,14 @@ def build_artifacts(
     table = pd.DataFrame(
         {
             "ts": test_ts,
-            "q_measured_mw": frames["test"]["q_ng_mw"].to_numpy(),
+            "q_measured_mw": test_frame["q_ng_mw"].to_numpy(),
             "q_pinn_mw": preds["test"]["q_hat_mw"],
-            "q_baseline_mw": baseline_predict(frames["test"], coef),
+            "q_baseline_mw": baseline_predict(test_frame, coef),
             "residual_mw": preds["test"]["residual_mw"],
             "eta_c": preds["test"]["eta_c"],
             "q0_mw": preds["test"]["q0_mw"],
-            "t_bath_measured_c": frames["test"]["t_bath_c"].to_numpy(),
-            "t_bath_pinn_c": preds["test"]["t_hat_c"],
+            "t_bath_measured_c": splits["test"].t_bath_c.numpy(),
+            "d_temp_dt_measured_k_per_h": preds["test"]["d_temp_dt"],
         }
     )
     table.to_csv(out_dir / "test_predictions.csv", index=False)

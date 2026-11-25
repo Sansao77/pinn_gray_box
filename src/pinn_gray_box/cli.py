@@ -20,12 +20,13 @@ import pandas as pd
 import torch
 import yaml
 
+from . import __version__
 from .config import Config, load_config
 from .data import FEATURES, Standardizer, build_frame, temporal_split
 from .evaluate import build_artifacts
 from .model import PINNGrayBox
 from .tracking import RunLogger, load_run, setup
-from .train import make_tensors, train
+from .train import make_windowed_tensors, train
 
 
 # --------------------------------------------------------------------------- #
@@ -34,18 +35,22 @@ from .train import make_tensors, train
 def prepare(cfg: Config):
     frame, diagnostics = build_frame(cfg.data)
     frames = temporal_split(frame, cfg.data)
+    # The scaler is fitted on the training split only, then applied to all three.
     scaler = Standardizer.fit(frames["train"], FEATURES + ["q_ng_mw", "t_bath_c"])
-    t_scale_h = scaler.std["t_hours"]
     t0 = frame["ts"].min()
-    tensors = {name: make_tensors(part, scaler, t0) for name, part in frames.items()}
-    return frame, frames, tensors, scaler, t_scale_h, diagnostics
+    tensors = {
+        name: make_windowed_tensors(
+            part, scaler, t0, cfg.data.window_length, cfg.data.window_stride
+        )
+        for name, part in frames.items()
+    }
+    diagnostics["windows"] = {name: len(t) for name, t in tensors.items()}
+    return frame, frames, tensors, scaler, diagnostics
 
 
 def build_model(cfg: Config, scaler: Standardizer) -> PINNGrayBox:
     model = PINNGrayBox(cfg.model)
-    model.set_scalers(
-        scaler.mean["q_ng_mw"], scaler.std["q_ng_mw"], scaler.mean["t_bath_c"], scaler.std["t_bath_c"]
-    )
+    model.set_scalers(scaler.mean["q_ng_mw"], scaler.std["q_ng_mw"])
     return model
 
 
@@ -77,7 +82,7 @@ def _fmt(metrics: dict[str, float]) -> str:
 # Training (shared by ``train``, ``tune`` and ``test``)
 # --------------------------------------------------------------------------- #
 def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
-    frame, frames, tensors, scaler, t_scale_h, diagnostics = prepare(cfg)
+    frame, frames, tensors, scaler, diagnostics = prepare(cfg)
 
     logger.dataset(frames["train"], "split_train")
     logger.dataset(frames["val"], "split_val")
@@ -85,6 +90,15 @@ def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
 
     model = build_model(cfg, scaler)
     logger.metrics({"model/n_parameters": model.n_parameters()}, step=0)
+    logger.params(
+        {
+            "model/backbone": cfg.model.backbone,
+            "data/window_length": cfg.data.window_length,
+            "data/window_stride": cfg.data.window_stride,
+            "data/train_windows": len(tensors["train"]),
+            "physics/derivative": "finite_difference(measured T_bath)",
+        }
+    )
 
     def on_epoch(epoch: int, train_sums: dict[str, float], val) -> None:
         logger.metrics(train_sums, step=epoch, prefix="train/")
@@ -96,7 +110,7 @@ def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
             )
 
     history, best_state, best_val = train(
-        model, tensors["train"], tensors["val"], cfg, t_scale_h=t_scale_h, log_epoch=on_epoch
+        model, tensors["train"], tensors["val"], cfg, log_epoch=on_epoch
     )
 
     run_dir = Path(cfg.output_dir) / (logger.run_id or "local")
@@ -114,7 +128,7 @@ def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
     scaler.save(run_dir / "scaler.json")
 
     eval_dir = run_dir / "evaluation"
-    metrics = build_artifacts(model, tensors, frames, cfg, history, eval_dir, t_scale_h)
+    metrics = build_artifacts(model, tensors, frames, cfg, history, eval_dir)
     metrics["val_best_loss_total"] = best_val.loss_total
     logger.metrics(metrics)
     logger.artifacts(run_dir)
@@ -131,7 +145,7 @@ def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
 # --------------------------------------------------------------------------- #
 def cmd_prepare(args: argparse.Namespace) -> None:
     cfg = load_config(args.config)
-    frame, frames, tensors, scaler, t_scale_h, diagnostics = prepare(cfg)
+    frame, frames, tensors, scaler, diagnostics = prepare(cfg)
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)
     frame.to_parquet(out, index=False)
@@ -147,7 +161,9 @@ def cmd_train(args: argparse.Namespace) -> None:
     cfg = load_config(args.config, overrides)
     if args.run_name:
         cfg.tracking.run_name = args.run_name
-    with RunLogger(cfg, enabled=not args.no_mlflow, tags={"stage": "train"}) as logger:
+    with RunLogger(
+        cfg, enabled=not args.no_mlflow, tags={"stage": "train", "version": f"v{__version__}"}
+    ) as logger:
         run_training(cfg, logger)
 
 
@@ -162,7 +178,9 @@ def cmd_tune(args: argparse.Namespace) -> None:
     base_cfg.tracking.run_name = args.run_name or "tuning"
 
     results = []
-    with RunLogger(base_cfg, enabled=not args.no_mlflow, tags={"stage": "tuning"}) as parent:
+    with RunLogger(
+        base_cfg, enabled=not args.no_mlflow, tags={"stage": "tuning", "version": f"v{__version__}"}
+    ) as parent:
         for trial in trials:
             name = trial.get("name", f"trial{len(results)}")
             overrides = {k: v for k, v in trial.items() if k != "name"}
@@ -171,7 +189,13 @@ def cmd_tune(args: argparse.Namespace) -> None:
             cfg = load_config(args.config, overrides)
             cfg.tracking.run_name = name
             print(f"\n=== trial {name} ===")
-            with RunLogger(cfg, enabled=parent.enabled, run_name=name, nested=True, tags={"trial": name}) as run:
+            with RunLogger(
+                cfg,
+                enabled=parent.enabled,
+                run_name=name,
+                nested=True,
+                tags={"trial": name, "version": f"v{__version__}"},
+            ) as run:
                 _, metrics, history = run_training(cfg, run, verbose=args.verbose)
             results.append(
                 {
@@ -209,23 +233,31 @@ def cmd_tune(args: argparse.Namespace) -> None:
     if args.train_best:
         print("\nTraining the best configuration...")
         best_cfg.train.epochs = args.final_epochs or base_cfg.train.epochs
-        with RunLogger(best_cfg, enabled=not args.no_mlflow, tags={"stage": "final", "trial": best["name"]}) as logger:
+        with RunLogger(
+            best_cfg,
+            enabled=not args.no_mlflow,
+            tags={"stage": "final", "trial": best["name"], "version": f"v{__version__}"},
+        ) as logger:
             run_training(best_cfg, logger)
 
 
 def cmd_test(args: argparse.Namespace) -> None:
     setup(load_config(args.config))
     model, scaler_payload, config_payload = load_run(args.run_id)
-    cfg = load_config(None, config_payload)
+    cfg = load_config(None, config_payload, prune=True)
     scaler = Standardizer.from_json(scaler_payload)
 
-    frame, frames, tensors, _, t_scale_h, _ = prepare(cfg)
+    frame, frames, tensors, _, _ = prepare(cfg)
     cfg.tracking.run_name = f"test-{args.run_id[:8]}"
-    with RunLogger(cfg, enabled=not args.no_mlflow, tags={"stage": "test", "source_run": args.run_id}) as logger:
+    with RunLogger(
+        cfg,
+        enabled=not args.no_mlflow,
+        tags={"stage": "test", "source_run": args.run_id, "version": f"v{__version__}"},
+    ) as logger:
         run_dir = Path(cfg.output_dir) / (logger.run_id or f"test-{args.run_id[:8]}")
         history = {"epoch": [0], "loss_total": [0.0], "loss_data": [0.0], "loss_physics": [0.0],
-                   "loss_bounds": [0.0], "val_loss_total": [0.0], "rmse_mw": [0.0], "rmse_temp_c": [0.0]}
-        metrics = build_artifacts(model, tensors, frames, cfg, history, run_dir / "evaluation", t_scale_h)
+                   "loss_bounds": [0.0], "val_loss_total": [0.0], "rmse_mw": [0.0]}
+        metrics = build_artifacts(model, tensors, frames, cfg, history, run_dir / "evaluation")
         logger.metrics(metrics)
         logger.artifacts(run_dir)
         print("Test metrics:" + "\n" + _fmt(metrics))
@@ -233,7 +265,9 @@ def cmd_test(args: argparse.Namespace) -> None:
 
 # --------------------------------------------------------------------------- #
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="PINN gray-box model for the float glass furnace")
+    parser = argparse.ArgumentParser(
+        description=f"PINN gray-box model for the float glass furnace (v{__version__})"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_prepare = sub.add_parser("prepare", help="build the cleaned dataset and print diagnostics")

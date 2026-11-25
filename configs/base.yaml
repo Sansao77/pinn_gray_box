@@ -1,5 +1,14 @@
-# Base configuration for the first PINN gray-box version.
+# Base configuration for the v0.5.0 PINN gray-box model.
 # Every value here is logged to MLflow as a run parameter.
+#
+# Changes with respect to v0.1.0:
+#   * the bath temperature is *measured*: dT/dt comes from finite differences of
+#     the thermocouple series, so there is no reconstructed-T output and no
+#     lambda_temp weight;
+#   * the pointwise MLP was replaced by a temporal backbone over sliding windows
+#     (data.window_length samples = 24 h at 30-min cadence).  The value below is
+#     the winner of the two tuning rounds, so `make train` reproduces the
+#     published v0.5.0 run.
 
 data:
   raw_path: data/brutos/dataset.csv
@@ -14,8 +23,15 @@ data:
   train_frac: 0.70
   val_frac: 0.15
   test_frac: 0.15
+  window_length: 48
+  window_stride: 1
 
 model:
+  backbone: tcn            # tcn | gru
+  tcn_channels: [32, 32, 32]
+  tcn_kernel_size: 3
+  gru_hidden: 48
+  gru_layers: 1
   hidden_layers: [32, 32]
   activation: tanh
   cp_mj_per_k: 1500.0
@@ -29,7 +45,6 @@ model:
 loss:
   lambda_physics: 2.0
   lambda_bounds: 1.0
-  lambda_temp: 0.2
   eta_c_bounds: [0.30, 0.60]
   h_u_bounds: [1500.0, 3000.0]
 
@@ -48,7 +63,7 @@ train:
 tracking:
   tracking_uri: http://127.0.0.1:5000
   experiment: pinn_gray_box
-  run_name: pinn-v1
+  run_name: pinn-v0.5.0
   log_model: true
   register_model: false
   registered_model_name: pinn_gray_box_furnace

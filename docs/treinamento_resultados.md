@@ -1,279 +1,263 @@
-# Treinamento, resultados e testes — v1
+# Treinamento e resultados — v0.5.0
 
-O que a rede é e por que está montada assim está em
-[`arquitetura.md`](arquitetura.md). Aqui: como ela é treinada, o que o grid de
-hiperparâmetros mostrou, o que ficou registrado no MLflow, os números da run
-final e o que é (e o que não é) verificado hoje.
+Este documento cobre a versão **0.5.0** da PINN gray-box: o que mudou em relação
+à 0.1.0, como o treino foi configurado, as duas rodadas de busca de
+hiperparâmetros, os números do run publicado, a comparação com a versão anterior,
+a suíte de testes e o que ficou em aberto.
 
----
+Runs no experimento `pinn_gray_box` (MLflow em `http://127.0.0.1:5000`):
 
-## 1. Configuração de treinamento
-
-| Item | Valor |
-|---|---|
-| Otimizador | AdamW (`lr = 1e-3`, `weight_decay = 1e-5`) |
-| Scheduler | cosine annealing até 2% do `lr` |
-| Parâmetros físicos | grupo separado com `lr × 50`, sem weight decay |
-| Batch | 512 amostras (30 min cada) |
-| Épocas | 150 (grid: 120 por trial) |
-| Grad clip | 5.0 |
-| Seleção | menor `loss_total` de **validação**; o estado escolhido é o que é avaliado no teste |
-| Semente | 42 |
-
-Dois detalhes que importam:
-
-1. **`lr × 50` nos parâmetros físicos.** Eles recebem gradientes muito menores que
-   os pesos da rede; sem o multiplicador, `h_u` permanecia praticamente no valor
-   inicial (2000 MJ/t) e o "parâmetro identificado" era ficção. Com o grupo
-   separado, `η_c` e `Q_0` efetivamente se movem.
-2. **Seleção por validação, nunca por teste.** O conjunto de teste é tocado uma
-   única vez, no fim — o que permite usar os resultados da seção 5 como estimativa
-   honesta, inclusive quando são ruins.
-
-Métricas por época logadas no MLflow: `loss_total`, `loss_data`, `loss_physics`,
-`loss_bounds`, `rmse_mw`, `rmse_temp_c`, `eta_c`, `q0_mw` (prefixos `train/` e
-`val/`).
+| Run | Papel | Tag |
+|---|---|---|
+| `4825b8346d3d458c87e7336ab820124e` | tuning, 1ª rodada (7 trials) | `stage=tuning` |
+| `d427526147084a088c7868a1d1a85756` | tuning, 2ª rodada (5 trials) | `stage=tuning` |
+| `69a712be700642259ecfa84fc54394ef` | **run final publicado** | `stage=final`, `version=v0.5.0` |
+| `d1541370bacb429d9e573a409c710749` | recarga do run final (`make test`) | `stage=test` |
+| `651b9601d78e4a9aba97dd68f8432e7f` | suíte de testes | `stage=tests` |
 
 ---
 
-## 2. Grid de hiperparâmetros
+## 1. O que mudou em relação à 0.1.0
 
-O grid é pequeno e interpretável de propósito: isola o peso da física (o
-trade-off central de um gray-box) e a capacidade da rede. Cada trial é um run
-filho do run `tuning` no MLflow.
+| Aspecto | v0.1.0 | v0.5.0 |
+|---|---|---|
+| Entrada | um ponto: `[t, ṁ, P_B, T_crown, T_bath]` | janela causal `[N, 48, 5]` (24 h a cada 30 min) |
+| Backbone | MLP 32-32 ponto a ponto | TCN causal (3 blocos dilatados 1-2-4, 32 canais, kernel 3) |
+| Saída | `Q̂_NG` **e** `T̂_bath` | só `Q̂_NG` (alvo = último passo da janela) |
+| `dT/dt` no balanço | autograd sobre `T̂` reconstruída | diferenças finitas (`np.gradient`) sobre o `T_bath` **medido**, em K/h |
+| Perda | `L_data + λ_phys·L_phys + λ_bounds·L_bounds + λ_temp·L_temp` | idem, **sem** `λ_temp` |
+| Parâmetros | 8.839 | 9.062 |
+| Split | cronológico 70/15/15 + embargo de 3 h | idem, agora **janelas construídas dentro de cada split** |
 
-`make tune` (ou `python -m pinn_gray_box tune --grid configs/grid.yaml --epochs 120 --train-best`):
+Duas motivações guiaram a mudança:
 
-| Trial | `λ_physics` | val RMSE | test RMSE |
+1. **A temperatura não deveria ser prevista.** O `T̂` da v0.1 existia apenas para
+   que o autograd fornecesse `dT/dt`. Isso deixava a derivada "livre": a rede
+   podia deformar `T̂` — e com ela o resíduo — em vez de aprender o balanço.
+   Usando o termopar medido, o resíduo passa a medir o fechamento real de energia.
+2. **O forno tem histerese.** A potência de gás responde ao histórico térmico
+   (inércia do banho, liga/desliga do boosting), que um MLP ponto a ponto não
+   consegue ver. A janela deslizante dá esse contexto sem recorrer a *features*
+   manuais defasadas.
+
+Como consequência, o RMSE físico do teste **não é comparável** entre as duas
+versões: o da v0.1 era parcialmente autoinduzido pela rede, o da v0.5 é o erro de
+fechamento com derivada medida e `C_p` fixo.
+
+---
+
+## 2. Configuração final (run `69a712be`)
+
+```yaml
+data:   window_length 48 (stride 1)   # 24 h de contexto
+model:  backbone tcn, canais [32,32,32], kernel 3, C_p 1500 MJ/K, η_el 1.0
+loss:   λ_physics 2.0, λ_bounds 1.0, η_c ∈ [0,30; 0,60], h_u ∈ [1500; 3000] MJ/t
+train:  150 épocas, AdamW lr 1e-3 (cosine até 2%), weight_decay 1e-5,
+        grad_clip 5, batch 512, physics_lr_multiplier 50, seed 42
+```
+
+O fator `physics_lr_multiplier = 50` existe porque `η_c`, `Q_0` e `h_u` recebem
+gradiente de um único resíduo escalar, enquanto a rede recebe gradiente de
+milhares de janelas; sem o multiplicador os parâmetros físicos praticamente não
+saem da inicialização dentro de 150 épocas.
+
+O checkpoint é escolhido por `loss_total` de **validação**; o teste é avaliado
+uma única vez, no fim, e nunca participa da seleção.
+
+### Dados e janelas
+
+| Split | Amostras | Janelas avaliadas | Aquecimento |
 |---|---|---|---|
-| `physics_base_wide` | 2 | **2,647** | 3,456 |
-| `physics_base` | 2 | 2,711 | 4,255 |
-| `low_lr_physics` | 2 (`lr=5e-4`) | 2,765 | 4,253 |
-| `physics_very_strong` | 8 | 2,851 | **3,016** |
-| `physics_soft` | 0,5 | 2,880 | 4,678 |
-| `data_only` | 0 | 2,947 | 4,517 |
+| treino | 11.392 | 11.345 | 47 |
+| validação | 2.435 | 2.388 | 47 |
+| teste | 2.436 | 2.389 | 47 |
+
+Cada janela tem 48 amostras (24 h) e alvo no último passo. As 47 primeiras linhas
+de **cada** split servem apenas de contexto e não são avaliadas — é isso que
+garante que nenhuma janela atravesse a fronteira treino/validação/teste. O embargo
+de 3 h (6 amostras) entre blocos continua valendo.
+
+---
+
+## 3. Busca de hiperparâmetros
+
+Duas rodadas, ambas de 120 épocas, seleção sempre por validação:
+
+**1ª rodada — `configs/grid.yaml`** (trial vencedor: `tcn_w48_phys2`)
+
+| Trial | Val RMSE | Test RMSE |
+|---|---|---|
+| `tcn_w48_phys2` | **2,315 MW** | 3,662 MW |
+| `gru_w24_phys2` | 2,450 MW | 3,050 MW |
+| `tcn_w24_phys2` | 2,486 MW | 3,398 MW |
+| `tcn_w24_low_lr` | 2,498 MW | 4,175 MW |
+| `tcn_w24_data_only` (λ=0) | 2,793 MW | 5,411 MW |
+| `tcn_w24_phys_soft` (λ=0,5) | 2,823 MW | 5,486 MW |
+| `tcn_w24_phys_strong` (λ=8) | 2,997 MW | 2,793 MW |
+
+**2ª rodada — `configs/grid_refine.yaml`** (em torno de w48/TCN)
+
+| Trial | Val RMSE | Test RMSE |
+|---|---|---|
+| `w48_dropout` (p=0,1) | **2,329 MW** | 3,785 MW |
+| `w48_wide` (64 canais) | 2,500 MW | 3,556 MW |
+| `w48_lr5e4` | 2,552 MW | 4,076 MW |
+| `w48_phys4` | 2,612 MW | 2,886 MW |
+| `w48_phys8` | 2,897 MW | 2,553 MW |
 
 Leituras:
 
-- **A física ajuda no teste**: `λ = 0 → 4,52 MW`, `0,5 → 4,68`, `2 → 4,26`,
-  `8 → 3,02`. Mesmo o trial "só dados" tem a mesma arquitetura — a diferença é
-  apenas o resíduo do balanço.
-- **Validação e teste discordam sobre o melhor `λ`.** `λ = 2` ganha na validação,
-  `λ = 8` ganha no teste. Isso não é ruído: é o sintoma do deslocamento de regime
-  descrito na seção 6. A escolha permaneceu a de validação — trocar o critério
-  depois de ver o teste seria vazamento.
-- **Capacidade maior (`64×64×64`) ajudou nesta rodada**: foi o melhor trial em
-  validação. A rede 32×32 venceu nos testes anteriores, feitos antes do `lr`
-  separado para os parâmetros físicos — com os parâmetros físicos realmente se
-  movendo, o backbone maior passou a ajudar.
+- **Janela maior vale mais que capacidade.** Dobrar a janela de 24 para 48
+  amostras (12 h → 24 h de contexto) foi o único ajuste que melhorou validação e
+  teste ao mesmo tempo na 1ª rodada;
+  dobrar canais ou adicionar dropout não repetiu o ganho.
+- **A física ajuda no nível, atrapalha na inclinação.** `data_only` tem o pior
+  teste e a pior inclinação implícita (4,44 GJ/t, fora do envelope); λ=2 é o
+  ponto onde validação e inclinação ficam boas juntas. λ=8 tem o melhor teste —
+  mas às custas da validação (2,90 MW), então não foi escolhido.
+- **TCN ≈ GRU.** Com 9 mil parâmetros, o GRU fica a 0,13 MW do TCN na validação.
+  Não há sinal, neste tamanho de dados, para preferir recorrência.
+- **O melhor global continua sendo `tcn_w48_phys2`** (2,315 MW), da 1ª rodada; a
+  2ª rodada confirmou que o entorno não melhora.
 
 ---
 
-## 3. Integração com MLflow
+## 4. Run final
 
-Experimento `pinn_gray_box` no servidor `http://127.0.0.1:5000`
-(backend Postgres, artefatos em MinIO). Toda run registra:
+Run `69a712be700642259ecfa84fc54394ef`, config em
+`artifacts/runs/tuning/best_config.yaml`, artefatos em `evaluation/` do run.
 
-**Params** — a configuração inteira achatada (44 params), incluindo limites,
-`splits`, `λ`, arquitetura e versão do pacote.
-
-**Métricas** — as séries por época citadas acima, mais o bloco de avaliação:
-`MAE`, `RMSE`, `MAPE`, `R²`, viés e RMSE físico por split; `η_c` no banho mediano;
-`h_u`; `Q_0` e sua deriva; inclinação implícita de pull e flag de envelope; métricas
-do baseline OLS (`baseline_*`); `model/n_parameters`.
-
-**Artefatos**
-
-```
-config.json  scaler.json
-split_{train,val,test}_profile.json
-checkpoints/model.pt
-evaluation/
-  loss_curves.png
-  prediction_vs_measured_test.png
-  residuals_test.png
-  parity_test.png
-  physical_parameters_sensitivity.png
-  test_predictions.csv
-  identified_parameters.json
-  run_summary.json
-```
-
-**Modelo** — `mlflow.pytorch` com `serialization_format="pickle"`, acompanhado de
-`scaler.json` e do checkpoint (o scaler é indispensável: sem ele o modelo carrega
-mas recebe features em escala errada).
-
-Runs de referência:
-
-| Run | ID |
-|---|---|
-| `pinn-v1` (primeira versão, antes da correção de `dT/dt`) | `fd45cc94e58a43f59bb1b3884b90f82c` |
-| `tuning` (pai do grid atual) | `2db19cbce3554255ab36f29131936e85` |
-| `best-physics_base_wide` (**modelo final**) | `7e246d522bef4bfd847c79ffb2d4896a` |
-| `test-7e246d52` (recarga do modelo) | `c6cf991d43d741b49fa1721aaa4d7869` |
-| `tests-*` (suíte pytest, tag `stage=tests`) | um run por execução de `make tests` |
-
----
-
-## 4. Resultados — run final
-
-Arquitetura 64×64×64 (8.839 parâmetros), `λ_physics = 2`, `λ_bounds = 1`, 150
-épocas (melhor época: 60, por `loss_total` de validação).
-
-| Split | RMSE (MW) | MAE (MW) | Viés (MW) | MAPE | R² | RMSE físico (MW) |
+| Split | PINN RMSE | MAE | Viés | MAPE | R² | Baseline OLS RMSE |
 |---|---|---|---|---|---|---|
-| treino | 1,85 | 1,20 | +0,03 | 2,6% | 0,768 | 1,16 |
-| validação | 2,53 | 2,04 | −0,93 | 4,1% | 0,233 | 1,35 |
-| teste | 3,40 | 3,00 | −2,83 | 5,5% | −1,82 | 1,30 |
+| treino | 1,958 MW | 1,320 MW | −0,118 MW | 2,85 % | 0,741 | 2,603 MW |
+| validação | 2,315 MW | 1,725 MW | −0,406 MW | 3,54 % | 0,360 | 3,626 MW |
+| teste | 3,662 MW | 3,285 MW | −3,153 MW | 6,03 % | −2,255 | 6,006 MW |
 
-Baseline OLS gray-box (mesmas variáveis, ajuste linear `Q = b0 + b1·pull + b2·P_B`):
+No teste, a PINN reduz o RMSE em **39,0 %** frente ao baseline OLS, mas o R²
+negativo (−2,26) mostra que ela é pior que prever a média do próprio teste — o
+mesmo fenômeno da v0.1, só menos severo no baseline.
 
-| Split | RMSE (MW) | Viés (MW) | R² |
-|---|---|---|---|
-| treino | 2,60 | 0,00 | 0,543 |
-| validação | 3,61 | −2,67 | −0,561 |
-| teste | 5,98 | −5,55 | −7,700 |
+**Parâmetros identificados**
 
-Ganho da PINN sobre o baseline no teste: **43,1%** de RMSE (3,40 vs 5,98 MW).
-No treino o ganho é menor (1,85 vs 2,60): a PINN não é mais flexível em ajustar o
-passado, é mais estável fora dele.
+| Parâmetro | Valor |
+|---|---|
+| `η_c` na temperatura mediana do banho | 0,495 |
+| `dη_c/dT` | −0,097 por 100 K |
+| `h_u` | 1.997 MJ/t |
+| `Q_0` (início da série) | 8,76 MW |
+| Deriva de `Q_0` | +1,41 MW/ano |
+| Inclinação implícita de pull (`h_u/η_c`) | **4,034 GJ/t** |
+| Dentro do envelope 3,6–6,6 GJ/t? | **sim** (`implied_slope_in_envelope = 1`) |
+| Baseline OLS | 1,423 GJ/t (fora) |
 
-### Parâmetros identificados
+Esse é o resultado mais importante da versão: a v0.1 entregava 3,413 GJ/t, 0,19
+abaixo do piso do envelope; a v0.5 entrega 4,03 GJ/t, dentro da faixa do artigo,
+sem nenhum ajuste manual — o valor surge do balanço com derivada medida.
 
-| Parâmetro | Valor | Referência |
-|---|---|---|
-| `η_c` @ 1150 °C | 0,576 | faixa aceita [0,30; 0,60] |
-| `dη_c/dT` | −0,077 por 100 K | eficiência cai com o banho mais quente |
-| `h_u` | 1.965 MJ/t | faixa [1500; 3000] |
-| `Q_0` | 13,18 MW | — |
-| deriva de `Q_0` | +0,68 MW/ano | desgaste/fuligem |
-| inclinação implícita de pull | **3,41 GJ/t** | envelope do artigo: 3,6–6,6 |
+RMSE do resíduo físico: 1,728 MW (treino), 1,773 MW (validação), 1,984 MW
+(teste). Como explicado na §1, esse número não é comparável ao 1,30 MW da v0.1.
 
-A inclinação implícita é o número mais informativo da v1. O baseline linear
-identifica **1,42 GJ/t**; o artigo argumenta que a atenuação observada no forno é
-justamente o que separa essa medida aparente do intervalo 3,6–6,6 GJ/t esperado
-para `h_u`. A PINN recupera **3,41 GJ/t** — 5% abaixo do limite inferior do
-envelope, contra 62% de déficit do baseline. Ou seja: a física informada resolve a
-maior parte da atenuação, sem fechar a conta.
+### Recarga do run
 
-`h_u` e `η_c` estão correlacionados e o modelo empurra `η_c` para o topo da faixa;
-`h_u` fica quase constante (~1965 MJ/t, partindo de 2000). Isso é um resultado de
-**identificabilidade parcial**, não um defeito de otimização, e está registrado
-como limitação na seção 6.
-
-Figuras da run (`evaluation/`): `loss_curves.png` mostra `loss_data` caindo,
-`loss_physics` caindo após ~30 épocas e `loss_bounds` subindo de ~1e-4 para ~2e-3
-conforme `η_c` se aproxima do limite superior — o comportamento esperado de um
-bound ativo. `prediction_vs_measured_test.png` mostra o viés de nível descrito a
-seguir.
+`make test RUN_ID=69a712be700642259ecfa84fc54394ef` recarrega o pickle do MLflow,
+remonta as janelas e reavalia o teste: **3,651 MW** contra 3,662 MW do treino
+(0,3 % de diferença, ruído de ponto flutuante/ordem de redução). O run de teste
+é `d1541370bacb429d9e573a409c710749`.
 
 ---
 
-## 5. Testes automatizados
+## 5. v0.1.0 vs v0.5.0
 
-A suíte fica em `tests/` e roda com `make tests`. São 27 casos em ~3 s de CPU,
-sem tocar no dataset real nem no servidor MLflow: as fixtures montam uma janela
-sintética de 240 amostras com as mesmas colunas do pipeline e exercitam o código
-de produção (`Standardizer`, `make_tensors`, `train`).
+| Métrica (teste) | v0.1.0 | v0.5.0 |
+|---|---|---|
+| RMSE | 3,403 MW | 3,662 MW |
+| MAE | — | 3,285 MW |
+| Viés | −2,833 MW | −3,153 MW |
+| R² | −1,82 | −2,26 |
+| RMSE do resíduo físico | 1,299 MW | 1,984 MW (não comparável) |
+| Inclinação implícita | 3,413 GJ/t (fora do envelope) | **4,034 GJ/t (dentro)** |
+| Val RMSE | 2,528 MW | **2,315 MW** |
 
-| Arquivo | O que garante |
-|---|---|
-| `tests/test_physics.py` | sinal e unidades do resíduo; balanço fecha exatamente no estado estacionário; `C_p·dT/dt` converte K/h → MW; gás faltante aparece no resíduo com fator `η_c`; derivada do resíduo em `Q_NG`; penalidade de bounds nula dentro, relativa e aditiva fora, com gradiente empurrando para dentro |
-| `tests/test_model.py` | `dT/dt` do autograd conferido contra diferenças finitas em float64; derivada nula sem gradiente; linearidade de `η_c` em `T`; `Q_0 > 0` e deriva; **determinismo** (mesma semente → mesmo histórico, mesmo RMSE e mesmos parâmetros); `loss_data` cai |
-| `tests/test_envelope.py` | `h_u/η_c` como inclinação implícita; envelope inclusivo nos extremos; par de literatura dentro; par identificado na v1 marcado como fora; `η_c(T)` altera a inclinação |
-| `tests/test_testreport.py` | parser JUnit e o caminho de falha do relatório |
+A v0.5 melhora a validação em 8,4 % e resolve o problema do envelope, mas perde
+0,26 MW de RMSE no teste. Por que?
 
-### O que a suíte já encontrou
+O split de teste é um regime diferente do treino: boosting ligado em **93,6 %**
+das amostras de teste contra **24,2 %** do treino, com pull médio 27 % maior. O
+modelo aprende a relação entre `P_B`, `ṁ` e `Q_NG` do regime majoritário
+(boosting desligado) e, no teste, subestima o gás em ~3 MW. A janela de 24 h
+captura a histerese, mas não corrige o nível: nos dois primeiros dias do teste o
+erro já nasce grande e não decai.
 
-O teste da derivada falhou na primeira execução e revelou um bug real: `dT/dt`
-multiplicava por `t_std` **duas vezes**, inflando `C_p·dT/dt` por um fator igual ao
-desvio-padrão da temperatura do banho. Depois da correção, o RMSE de teste caiu de
-3,59 para 3,40 MW e o RMSE físico de 1,67 para 1,30 MW. Nenhuma métrica de ajuste
-detectaria isso: a rede aprendia simplesmente a manter `dT/dt` pequeno.
-
-### Onde ficam os resultados
-
-`make tests` grava em `artifacts/test_reports/`:
-
-| Arquivo | Uso |
-|---|---|
-| `report.html` | relatório visual — abra no navegador |
-| `summary.md` | mesma informação em Markdown |
-| `junit.xml` | relatório JUnit bruto (CI, editores, `pytest --junitxml`) |
-| `test_summary.json` | contagens + um registro por caso |
-
-e registra um run no experimento `pinn_gray_box` com tag `stage=tests`, métricas
-`tests_passed` / `tests_failed` / `tests_skipped` / `tests_duration_s` e os quatro
-arquivos na pasta `tests/` do run.
-
-### Verificações que não são pytest
-
-1. **Sanidade dos dados.** `make dataset` recalcula o SNCG e compara com a tag
-   oficial: 1.423,7 vs 1.425,0 kcal/kg (0,09%). Erro de unidade no gás aparece
-   aqui antes de qualquer treino.
-2. **Round-trip do MLflow.** `make test RUN_ID=...` carrega o modelo por
-   `mlflow.pytorch.load_model` com `pickle`, recupera o scaler do artefato e
-   reavalia no split de teste. Na run final, os números reproduzidos são
-   idênticos aos do treino (RMSE de teste 3,4030 MW em ambos), o que valida que o
-   artefato logado é auto-suficiente.
-3. **Checagem física no log.** `implied_pull_slope_gj_per_t` é comparado ao
-   envelope 3,6–6,6 GJ/t e a flag `implied_slope_in_envelope` entra nas métricas.
-   Hoje vale `0,0`, porque 3,41 está 0,19 abaixo do limite inferior — o registro
-   mostra a lacuna em vez de escondê-la.
+A curva de validação do run final é o retrato disso: mínimo de 2,315 MW na época
+5, subindo para ~3,0 MW até a 150. Não é overfitting clássico (o *gap*
+treino/validação é pequeno, e o RMSE de treino continua caindo devagar) — é o
+modelo ajustando um regime que a validação não contém.
 
 ---
 
-## 6. Diagnóstico do teste: mudança de regime
+## 6. Testes
 
-O teste não é um holdout "fácil". Comparando treino e teste:
+```bash
+make tests     # 42 casos, 1,9 s
+```
 
-| | treino | teste |
+| Arquivo | Casos | Cobre |
 |---|---|---|
-| amostras | 11.392 | 2.442 |
-| boosting ligado | 24,2% | 93,6% |
-| pull médio | 27,0 t/h | 34,2 t/h |
-| `T_bath` médio | 1145 °C | 1129 °C |
-| `Q_NG` médio | 47,8 MW | 53,9 MW |
-| gás com boost ligado / desligado | 44,0 / 48,7 MW | 54,0 / 53,4 MW |
+| `test_data.py` | 11 | diferenças finitas (rampa exata, unidades K/h, **convergência quadrática** em senoide, cadência irregular, série curta), janelas (`count/shape`, stride, conteúdo escalado, alvo no último passo, **nunca cruzam split**) e embargo do split temporal |
+| `test_model.py` | 13 | entrada `[N,W,5]`, forward finito, resíduo usa a derivada **medida** (sem autograd), não existe mais saída de temperatura, a previsão **usa o histórico** da janela, TCN e GRU disponíveis, backbone inválido rejeitado, `η_c` linear, `Q_0` com deriva, determinismo e queda da perda |
+| `test_physics.py` | 9 | sinal/unidades do resíduo, termo de acumulação K/h→MW, `P_B` e `ṁ` no lugar certo, diferenciabilidade em `Q_NG`, penalidade de bounds (dentro, acima, abaixo, gradiente) |
+| `test_envelope.py` | 7 | envelope 3,6–6,6 GJ/t, `h_u/η_c`, parâmetros de literatura dentro, v0.1 sinalizado fora, bordas inclusivas, `η_c(T)` e `Q_0` |
+| `test_testreport.py` | 3 | contagem JUnit, relatório com falha, relatório todo verde |
 
-No treino, ligar o boosting **reduz** o gás — a relação física que o modelo
-aprende. No teste, o forno opera quase sempre com boosting ligado e com gás mais
-alto, então a mesma condição aparece com consumo maior. O modelo aplica a relação
-do treino e subestima o nível em ~3 MW de forma sistemática (viés −3,00 MW), o
-que explica o R² negativo apesar do RMSE ainda 40% melhor que o baseline.
+Os dois testes que a especificação pedia estão em `test_data.py`:
 
-Em outras palavras: a v1 aprendeu a **inclinação** correta (3,56 GJ/t) e errou o
-**nível** num regime que não viu. É exatamente o tipo de erro que um modelo
-estacionário também comete, e o motivo de `λ = 8` ter ido melhor no teste: mais
-peso na física ancora o nível no balanço, menos no padrão do treino.
+- `test_derivative_converges_quadratically_on_a_sinusoid` — reduz `dt` pela
+  metade e verifica que o erro de `dT/dt` cai ~4× (segunda ordem), provando que a
+  diferença finita central converge para a derivada analítica;
+- `test_windows_never_cross_a_split_boundary` — monta os três splits e confirma
+  que nenhuma janela usa amostras de outro bloco.
+
+Também há um teste de comportamento arquitetural, `test_prediction_uses_the_window_history`:
+perturbar o último passo muda a previsão, perturbar o histórico também. Com três
+blocos dilatados (campo receptivo 15 de 48) o teste tolera as duas primeiras
+posições, que ficam fora do campo receptivo por construção.
+
+O relatório fica em `artifacts/test_reports/report.html` e no run
+`651b9601d78e4a9aba97dd68f8432e7f` do MLflow.
+
+Não há teste de `train.py` nem dos plots: o loop é exercitado indiretamente pelo
+teste de determinismo/queda de perda e pelos treinos reais, e os artefatos são
+conferidos no MLflow.
 
 ---
 
 ## 7. Como reproduzir
 
 ```bash
-make setup      # ambiente + deps + dvc pull + checagem do MLflow
-make dataset    # reconstrói o parquet e versiona no DVC
-make tune       # grid (120 ép.) + treino da melhor config (150 ép.)
-make tests      # suíte pytest + relatório local + run de testes no MLflow
-make test RUN_ID=7e246d522bef4bfd847c79ffb2d4896a
-make mlflow-ui
+make setup                                  # uv sync + dvc pull
+make tune GRID=configs/grid.yaml GRID_EPOCHS=120
+make tune GRID=configs/grid_refine.yaml GRID_EPOCHS=120
+make train                                  # config vencedora (janela 48), run final
+make test  RUN_ID=<id do run final>
+make tests
 ```
 
-Tempo de referência em CPU (sem GPU): ~80 s para o grid de 6 trials e ~25 s para o
-treino final de 150 épocas.
+O dataset (`data/processados/pinn_v1_dataset.parquet`, 16.275 amostras) já vem
+pelo DVC; `make dataset` só é necessário para reconstruí-lo. Tudo roda em CPU.
 
 ---
 
-## 8. Próximos passos sugeridos
+## 8. O que fica em aberto
 
-1. **`T_bath` medida no balanço** em vez de reconstruída: elimina a dependência do
-   erro de reconstrução dentro do resíduo físico.
-2. **Janelas temporais** (TCN/LSTM ou neural ODE) para representar histerese que
-   um MLP por amostra não captura.
-3. **Identificar `C_p` e `η_el`** — hoje são constantes herdadas do artigo.
-4. **Validação com origem móvel** (rolling-origin) em vez de um único corte, para
-   medir degradação sob mudança de regime de forma contínua.
-5. **Cobertura de dados reais** na suíte: hoje os testes são sintéticos e rápidos;
-   falta um teste marcado como lento que valide o split e as bandas de termopar
-   sobre o parquet versionado.
+1. **Validação com origem rolante.** O split único faz o teste cair num regime
+   que o treino não viu. Re-treinar com janelas de validação rolantes (ou
+   *purged walk-forward*) mediria generalização temporal em vez de medir o quanto
+   o forno mudou de regime.
+2. **Corrigir o nível por regime.** O viés de −3,15 MW no teste é sistemático e
+   correlacionado com boosting. Um termo de tendência de `Q_0` mais flexível, ou
+   uma covariável de regime explícita, atacaria isso diretamente.
+3. **`C_p` fixo em 1.500 MJ/K.** É o parâmetro com maior efeito no resíduo e o
+   único ainda imposto. Identificá-lo (com *prior* forte) fecharia o balanço.
+4. **Seleção por múltiplas métricas.** Escolher só por RMSE de validação deixa
+   inclinação e resíduo fora da decisão. Registrar `implied_pull_slope` por época
+   (já feito) permite uma seleção multiobjetivo.

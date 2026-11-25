@@ -136,6 +136,12 @@ class RunLogger:
         if self.enabled:
             log_metrics(values, step=step, prefix=prefix)
 
+    def params(self, values: dict[str, object]) -> None:
+        """Log extra run parameters discovered after the config was logged."""
+        if self.enabled:
+            cleaned = {k: (v if isinstance(v, (int, float, str, bool)) else str(v)) for k, v in values.items()}
+            mlflow.log_params(cleaned)
+
     def artifacts(self, directory: Path) -> None:
         if self.enabled:
             log_artifacts(directory)

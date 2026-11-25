@@ -2,8 +2,8 @@
 
 The tests never touch the real dataset or the MLflow server: everything is built
 from a small synthetic frame with the same columns the pipeline produces.  That
-keeps the whole suite in the sub-second range while still exercising the real
-``Standardizer``, ``make_tensors`` and ``train`` code paths.
+keeps the whole suite in the few-seconds range while still exercising the real
+``Standardizer``, ``make_windowed_tensors`` and ``train`` code paths.
 """
 
 from __future__ import annotations
@@ -18,10 +18,11 @@ import torch
 from pinn_gray_box.config import Config, load_config
 from pinn_gray_box.data import FEATURES, Standardizer
 from pinn_gray_box.model import PINNGrayBox
-from pinn_gray_box.train import Tensors, make_tensors
+from pinn_gray_box.train import Tensors, make_windowed_tensors
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "base.yaml"
 T0 = pd.Timestamp("2023-01-01")
+WINDOW = 8  # short window: enough to exercise the temporal backbone, fast on CPU
 
 
 def make_frame(n: int = 240, seed: int = 0) -> pd.DataFrame:
@@ -46,7 +47,10 @@ def make_frame(n: int = 240, seed: int = 0) -> pd.DataFrame:
     )
 
 
-def build_tensors(n: int = 240, seed: int = 0) -> tuple[Standardizer, dict[str, Tensors], float]:
+def build_tensors(
+    n: int = 240, seed: int = 0, window_length: int = WINDOW, stride: int = 1
+) -> tuple[Standardizer, dict[str, Tensors]]:
+    """Fit the scaler on the train split and window each split separately."""
     frame = make_frame(n=n, seed=seed)
     scaler = Standardizer.fit(frame, FEATURES + ["q_ng_mw", "t_bath_c"])
     split = int(n * 0.7)
@@ -54,18 +58,16 @@ def build_tensors(n: int = 240, seed: int = 0) -> tuple[Standardizer, dict[str, 
         "train": frame.iloc[:split].reset_index(drop=True),
         "val": frame.iloc[split:].reset_index(drop=True),
     }
-    tensors = {name: make_tensors(part, scaler, T0) for name, part in splits.items()}
-    return scaler, tensors, float(scaler.std["t_hours"])
+    tensors = {
+        name: make_windowed_tensors(part, scaler, T0, window_length, stride)
+        for name, part in splits.items()
+    }
+    return scaler, tensors
 
 
 def make_model(cfg: Config, scaler: Standardizer) -> PINNGrayBox:
     model = PINNGrayBox(cfg.model)
-    model.set_scalers(
-        scaler.mean["q_ng_mw"],
-        scaler.std["q_ng_mw"],
-        scaler.mean["t_bath_c"],
-        scaler.std["t_bath_c"],
-    )
+    model.set_scalers(scaler.mean["q_ng_mw"], scaler.std["q_ng_mw"])
     return model
 
 
@@ -76,19 +78,21 @@ def cfg() -> Config:
     config.train.epochs = 3
     config.train.batch_size = 64
     config.train.eval_every = 1
+    config.data.window_length = WINDOW
     config.model.hidden_layers = [16, 16]
+    config.model.tcn_channels = [16, 16]
     return config
 
 
 @pytest.fixture()
-def data() -> tuple[Standardizer, dict[str, Tensors], float]:
+def data() -> tuple[Standardizer, dict[str, Tensors]]:
     return build_tensors()
 
 
 @pytest.fixture()
 def model_factory(cfg: Config, data):
     """Build a seeded model on the synthetic data: ``model_factory(seed)``."""
-    scaler, _, _ = data
+    scaler, _ = data
 
     def factory(seed: int = 0) -> PINNGrayBox:
         torch.manual_seed(seed)

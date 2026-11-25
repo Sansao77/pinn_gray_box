@@ -1,0 +1,39 @@
+# Second tuning round for v0.5.0, restricted to the region the first grid chose
+# (window = 48, TCN).  The first grid put every trial's best checkpoint in the
+# first handful of epochs and the 12 h window won on validation, so this round
+# varies only capacity/regularisation and the physics weight around that point.
+# Selection stays on the validation split.
+#   python -m pinn_gray_box.cli tune --grid configs/grid_refine.yaml --epochs 120 --train-best
+
+epochs: 120
+
+trials:
+  - name: w48_phys4
+    data:
+      window_length: 48
+    loss:
+      lambda_physics: 4.0
+
+  - name: w48_phys8
+    data:
+      window_length: 48
+    loss:
+      lambda_physics: 8.0
+
+  - name: w48_lr5e4
+    data:
+      window_length: 48
+    train:
+      learning_rate: 0.0005
+
+  - name: w48_dropout
+    data:
+      window_length: 48
+    model:
+      dropout: 0.1
+
+  - name: w48_wide
+    data:
+      window_length: 48
+    model:
+      tcn_channels: [64, 64, 64]

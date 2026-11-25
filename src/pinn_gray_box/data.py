@@ -220,6 +220,31 @@ def build_frame(cfg: DataConfig) -> tuple[pd.DataFrame, dict[str, object]]:
     return df, diagnostics
 
 
+def finite_difference_per_hour(
+    values: np.ndarray,
+    t_hours: np.ndarray | None = None,
+    dt_hours: float = 0.5,
+) -> np.ndarray:
+    """``d/dt`` of a measured series, in units per hour.
+
+    Central differences on the sampled series (one-sided at the ends), i.e. the
+    same stencil used by ``np.gradient``.  It replaces the autograd branch of
+    v0.1.0, which differentiated the network's *reconstructed* bath temperature
+    and therefore mixed the reconstruction error into the energy balance.
+
+    The truncation error is O(dt^2), so refining the cadence must make it
+    converge; ``tests/test_data.py`` checks exactly that on a known sinusoid.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    if values.size < 2:
+        return np.zeros_like(values)
+    if t_hours is None:
+        t_hours = np.arange(values.size, dtype=np.float64) * dt_hours
+    else:
+        t_hours = np.asarray(t_hours, dtype=np.float64)
+    return np.gradient(values, t_hours)
+
+
 def temporal_split(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame]:
     """Chronological split with a small embargo to avoid leakage.
 

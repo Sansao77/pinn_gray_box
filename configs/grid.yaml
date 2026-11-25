@@ -1,40 +1,39 @@
-# Small hyperparameter grid for the first PINN version.
+# Small hyperparameter grid for the v0.5.0 PINN.
 # Each trial overrides the base configuration; the trial with the lowest
 # validation RMSE is kept and written to artifacts/runs/tuning/best_config.yaml.
 #
-# The grid is deliberately small and interpretable: it isolates the effect of
-# the physics weight (the gray-box trade-off) and of network capacity, which is
-# what matters for a first version.  Run it with:
-#   python -m pinn_gray_box.cli tune --grid configs/grid.yaml --epochs 120 --train-best
+# The grid isolates three things that matter in this version: the physics weight
+# (the gray-box trade-off), the temporal backbone (TCN vs GRU) and the window
+# length (how much hysteresis the model can see).  Run it with:
+#   python -m pinn_gray_box.cli tune --grid configs/grid.yaml --epochs 60 --train-best
 
-epochs: 120
+epochs: 60
 
 trials:
-  - name: data_only
+  - name: tcn_w24_phys2
+    # Reference configuration: causal TCN, 12 h window, lambda_physics = 2.
+
+  - name: tcn_w24_data_only
     loss:
       lambda_physics: 0.0
       lambda_bounds: 0.0
 
-  - name: physics_soft
+  - name: tcn_w24_phys_soft
     loss:
       lambda_physics: 0.5
 
-  - name: physics_base
-    loss:
-      lambda_physics: 2.0
-
-  - name: physics_very_strong
+  - name: tcn_w24_phys_strong
     loss:
       lambda_physics: 8.0
 
-  - name: physics_base_wide
-    loss:
-      lambda_physics: 2.0
-    model:
-      hidden_layers: [64, 64, 64]
+  - name: tcn_w48_phys2
+    data:
+      window_length: 48
 
-  - name: low_lr_physics
+  - name: gru_w24_phys2
+    model:
+      backbone: gru
+
+  - name: tcn_w24_low_lr
     train:
       learning_rate: 0.0005
-    loss:
-      lambda_physics: 2.0

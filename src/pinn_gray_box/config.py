@@ -36,11 +36,25 @@ class DataConfig:
     train_frac: float = 0.70
     val_frac: float = 0.15
     test_frac: float = 0.15
+    # Sliding windows fed to the temporal backbone (12 h of history at 30-min
+    # cadence).  Each window predicts the gas power of its *last* sample, and
+    # windows are built inside each split, so nothing crosses a split boundary.
+    window_length: int = 24
+    window_stride: int = 1
 
 
 @dataclass
 class ModelConfig:
-    hidden_layers: list[int] = field(default_factory=lambda: [64, 64, 64])
+    # Temporal backbone over the window: "tcn" (causal dilated convolutions) or
+    # "gru" (causal recurrent).  Both read ``window_length`` samples and emit one
+    # representation for the last sample.
+    backbone: str = "tcn"
+    tcn_channels: list[int] = field(default_factory=lambda: [32, 32, 32])
+    tcn_kernel_size: int = 3
+    gru_hidden: int = 48
+    gru_layers: int = 1
+    # Head applied to the backbone representation.
+    hidden_layers: list[int] = field(default_factory=lambda: [32, 32])
     activation: str = "tanh"
     # Parametric physics heads.
     cp_mj_per_k: float = 1500.0  # glass bath heat capacity (MJ/K), prior
@@ -54,9 +68,10 @@ class ModelConfig:
 
 @dataclass
 class LossConfig:
+    # ``lambda_temp`` was removed in v0.5.0: the bath temperature is no longer
+    # reconstructed by the network, so there is no temperature data loss.
     lambda_physics: float = 0.5
     lambda_bounds: float = 0.1
-    lambda_temp: float = 0.2
     # Physically plausible envelope for the identified parameters.
     eta_c_bounds: tuple[float, float] = (0.30, 0.60)
     h_u_bounds: tuple[float, float] = (1500.0, 3000.0)
@@ -84,7 +99,7 @@ class TrainConfig:
 class TrackingConfig:
     tracking_uri: str = "http://127.0.0.1:5000"
     experiment: str = "pinn_gray_box"
-    run_name: str = "pinn-v1"
+    run_name: str = "pinn-v0.5.0"
     log_model: bool = True
     register_model: bool = False
     registered_model_name: str = "pinn_gray_box_furnace"
@@ -140,13 +155,43 @@ def _apply(obj: Any, overrides: dict[str, Any]) -> None:
             setattr(obj, key, value)
 
 
-def load_config(path: str | Path | None = None, overrides: dict[str, Any] | None = None) -> Config:
-    """Load ``configs/base.yaml`` (or ``path``) on top of the defaults."""
+def prune_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop keys that no longer exist in the current config schema.
+
+    Used when reloading the config stored inside an old MLflow run: a field that
+    was removed between versions (e.g. ``loss.lambda_temp`` in v0.5.0) must not
+    break ``load_config``.
+    """
+    defaults = Config()
+    out: dict[str, Any] = {}
+    for key, value in payload.items():
+        if not hasattr(defaults, key):
+            continue
+        current = getattr(defaults, key)
+        if is_dataclass(current) and isinstance(value, dict):
+            out[key] = prune_payload(value)
+        else:
+            out[key] = value
+    return out
+
+
+def load_config(
+    path: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+    *,
+    prune: bool = False,
+) -> Config:
+    """Load ``configs/base.yaml`` (or ``path``) on top of the defaults.
+
+    ``prune=True`` ignores unknown keys, for payloads produced by older versions.
+    """
     cfg = Config()
     if path is not None:
         with open(path, "r", encoding="utf-8") as fh:
             raw = yaml.safe_load(fh) or {}
         _apply(cfg, raw)
+    if prune and overrides:
+        overrides = prune_payload(overrides)
     if overrides:
         _apply(cfg, overrides)
     return cfg

@@ -28,6 +28,11 @@ from dataclasses import dataclass
 
 import torch
 
+# Theoretical envelope of the pull slope h_u / eta_c reported by the article
+# (GJ per tonne of glass).  Lives here so that both the training metrics and the
+# evaluation report use the same numbers without a circular import.
+PULL_SLOPE_ENVELOPE_GJ_PER_T = (3.6, 6.6)
+
 
 @dataclass
 class PhysicsTerms:
