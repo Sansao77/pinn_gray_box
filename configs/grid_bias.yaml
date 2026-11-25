@@ -1,0 +1,33 @@
+# Third tuning round for v0.6.0: closing the regime bias on the test split.
+#
+# Diagnosis (see docs/treinamento_resultados.md): the test bias is concentrated in
+# the "boosting on" rows.  In the training split the boosters are on/off at 3 MW
+# and displacing gas (OLS slope -1.6 MW per MW of booster power, consistent with
+# eta_el = 1); in the test split they sit at a constant 1.8 MW while the furnace
+# runs at high pull and high gas, so the static term eta_el * P_B extrapolates
+# with the wrong sign.  Round 0.6 lets eta_el be identified (bounds [0, 1]) and
+# scans the physics weight around it; selection stays on validation.
+# Result: etal_l2 wins on validation (2.309 MW val / 3.447 MW test, eta_el 0.956),
+# and the remaining bias (-2.9 MW) proved not identifiable from train+val.
+#   python -m pinn_gray_box.cli tune --grid configs/grid_bias.yaml --epochs 120 --train-best
+
+epochs: 120
+
+trials:
+  - name: etal_l1
+    data:
+      window_length: 48
+    loss:
+      lambda_physics: 1.0
+
+  - name: etal_l2
+    data:
+      window_length: 48
+    loss:
+      lambda_physics: 2.0
+
+  - name: etal_l4
+    data:
+      window_length: 48
+    loss:
+      lambda_physics: 4.0

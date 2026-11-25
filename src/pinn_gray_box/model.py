@@ -156,6 +156,9 @@ class PINNGrayBox(nn.Module):
         self.h_u = nn.Parameter(torch.tensor(float(model_cfg.h_u_init)))
         self.q0_raw = nn.Parameter(torch.tensor(_inv_softplus(model_cfg.q0_init)))
         self.q0_trend = nn.Parameter(torch.zeros(1))  # MW per year
+        # Booster efficiency, identified instead of fixed at 1.0: the data can
+        # reject the assumption that electrical heat fully enters the bath.
+        self.eta_el = nn.Parameter(torch.tensor(float(model_cfg.eta_el)))
 
         # Normalisation of the target, filled by ``set_scalers``.
         self.register_buffer("q_mean", torch.zeros(1))
@@ -196,7 +199,7 @@ class PINNGrayBox(nn.Module):
             eta_c=eta_c,
             q0_mw=q0,
             cp_mj_per_k=self.cfg.cp_mj_per_k,
-            eta_el=self.cfg.eta_el,
+            eta_el=self.eta_el,
             h_u_mj_per_t=self.h_u,
         )
         return {
@@ -208,8 +211,13 @@ class PINNGrayBox(nn.Module):
             "residual_mw": terms.residual_mw,
         }
 
-    def bounds(self, eta_c: torch.Tensor, eta_c_bounds, h_u_bounds) -> torch.Tensor:
-        return bounds_penalty(eta_c, self.h_u, eta_c_bounds, h_u_bounds)
+    def bounds(
+        self, eta_c: torch.Tensor, eta_c_bounds, h_u_bounds, eta_el_bounds=(0.0, 1.0)
+    ) -> torch.Tensor:
+        return bounds_penalty(
+            eta_c, self.h_u, eta_c_bounds, h_u_bounds, eta_el=self.eta_el,
+            eta_el_bounds=eta_el_bounds,
+        )
 
     def n_parameters(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)

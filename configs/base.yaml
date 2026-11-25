@@ -1,4 +1,4 @@
-# Base configuration for the v0.5.0 PINN gray-box model.
+# Base configuration for the v0.6.0 PINN gray-box model.
 # Every value here is logged to MLflow as a run parameter.
 #
 # Changes with respect to v0.1.0:
@@ -8,7 +8,9 @@
 #   * the pointwise MLP was replaced by a temporal backbone over sliding windows
 #     (data.window_length samples = 24 h at 30-min cadence).  The value below is
 #     the winner of the two tuning rounds, so `make train` reproduces the
-#     published v0.5.0 run.
+#     published v0.6.0 run;
+#   * since v0.6.0, eta_el is an identified parameter (bounds [0, 1]) instead of
+#     being fixed at 1.0 -- only its initial value lives under `model`.
 
 data:
   raw_path: data/brutos/dataset.csv
@@ -47,6 +49,8 @@ loss:
   lambda_bounds: 1.0
   eta_c_bounds: [0.30, 0.60]
   h_u_bounds: [1500.0, 3000.0]
+  # eta_el is identified (init 1.0 in model.eta_el); this is its plausible range.
+  eta_el_bounds: [0.0, 1.0]
 
 train:
   epochs: 150
@@ -63,7 +67,7 @@ train:
 tracking:
   tracking_uri: http://127.0.0.1:5000
   experiment: pinn_gray_box
-  run_name: pinn-v0.5.0
+  run_name: pinn-v0.6.0
   log_model: true
   register_model: false
   registered_model_name: pinn_gray_box_furnace

@@ -1,4 +1,6 @@
-# Second tuning round for v0.5.0, restricted to the region the first grid chose
+# Second tuning round for v0.5.0 (historical: eta_el was fixed at 1.0 then; on
+# v0.6.0+ it is identified, so a re-run will not reproduce the logged numbers).
+# Restricted to the region the first grid chose
 # (window = 48, TCN).  The first grid put every trial's best checkpoint in the
 # first handful of epochs and the 12 h window won on validation, so this round
 # varies only capacity/regularisation and the physics weight around that point.

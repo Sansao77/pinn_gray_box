@@ -167,3 +167,22 @@ def test_training_reduces_the_data_loss(cfg, data, model_factory):
     model = model_factory(0)
     history, _, _ = train(model, tensors["train"], tensors["val"], cfg)
     assert history["loss_data"][-1] < history["loss_data"][0]
+
+
+def test_booster_efficiency_is_identified_instead_of_fixed(model, data):
+    """eta_el is a learned parameter, so the balance can reject the article 1.0."""
+    batch = _batch(data)
+    out = model(batch.x, batch.phys())
+    assert model.eta_el.requires_grad
+    assert model.eta_el.grad is None
+    out["residual_mw"].sum().backward()
+    assert model.eta_el.grad is not None
+    assert float(model.eta_el.grad).__abs__() > 0.0
+
+
+def test_bounds_include_the_booster_efficiency(model):
+    inside = model.bounds(torch.tensor([0.45]), (0.30, 0.60), (1500.0, 3000.0), (0.0, 1.0))
+    assert inside.item() == pytest.approx(0.0, abs=1e-7)
+    model.eta_el.data.fill_(1.25)
+    outside = model.bounds(torch.tensor([0.45]), (0.30, 0.60), (1500.0, 3000.0), (0.0, 1.0))
+    assert outside.item() == pytest.approx(0.25, rel=1e-5)

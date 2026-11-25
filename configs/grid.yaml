@@ -1,4 +1,7 @@
 # Small hyperparameter grid for the v0.5.0 PINN.
+# Historical run: in v0.5.0 eta_el was fixed at 1.0.  Re-running this grid on
+# v0.6.0+ identifies eta_el (bounds [0, 1]), so the numbers in the docs will not
+# match exactly -- the logged runs listed there are the reference.
 # Each trial overrides the base configuration; the trial with the lowest
 # validation RMSE is kept and written to artifacts/runs/tuning/best_config.yaml.
 #

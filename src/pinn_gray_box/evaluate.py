@@ -105,6 +105,7 @@ def identified_parameters(model: PINNGrayBox, t_median_c: float) -> dict[str, fl
         "h_u_mj_per_t": h_u,
         "q0_mw": float(torch.nn.functional.softplus(model.q0_raw).detach()),
         "q0_trend_mw_per_year": float(model.q0_trend.detach()),
+        "eta_el": float(model.eta_el.detach()),
         "implied_pull_slope_gj_per_t": implied_slope,
         "implied_slope_in_envelope": float(lo <= implied_slope <= hi),
         "envelope_lo_gj_per_t": lo,
@@ -218,6 +219,10 @@ def build_artifacts(
             "eta_c": preds["test"]["eta_c"],
             "q0_mw": preds["test"]["q0_mw"],
             "t_bath_measured_c": splits["test"].t_bath_c.numpy(),
+            "t_crown_measured_c": test_frame["t_crown_c"].to_numpy(),
+            "pull_tph": test_frame["pull_tph"].to_numpy(),
+            "p_b_mw": test_frame["p_b_mw"].to_numpy(),
+            "boost_on": (test_frame["p_b_mw"].to_numpy() > 0.5).astype(int),
             "d_temp_dt_measured_k_per_h": preds["test"]["d_temp_dt"],
         }
     )

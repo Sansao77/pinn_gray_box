@@ -58,7 +58,11 @@ class ModelConfig:
     activation: str = "tanh"
     # Parametric physics heads.
     cp_mj_per_k: float = 1500.0  # glass bath heat capacity (MJ/K), prior
-    eta_el: float = 1.0  # electrical boosting efficiency
+    # Initial value of the electrical-boosting efficiency.  It is a learned
+    # parameter (see ``LossConfig.eta_el_bounds``): the article assumes 1.0, but
+    # in this plant the boosters heat the superstructure more than the bath, so
+    # the data is allowed to pull the effective value down.
+    eta_el: float = 1.0
     eta_c_init: float = 0.45
     h_u_init: float = 2000.0  # MJ/t, useful heat per tonne of glass
     q0_init: float = 8.0  # MW, structural losses (delivered-heat units)
@@ -75,6 +79,9 @@ class LossConfig:
     # Physically plausible envelope for the identified parameters.
     eta_c_bounds: tuple[float, float] = (0.30, 0.60)
     h_u_bounds: tuple[float, float] = (1500.0, 3000.0)
+    # Efficiency of the electrical boosters, identified instead of fixed: 1.0
+    # would mean every MW of booster power displaces 1/eta_c MW of gas.
+    eta_el_bounds: tuple[float, float] = (0.0, 1.0)
 
 
 @dataclass

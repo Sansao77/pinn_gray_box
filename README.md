@@ -1,6 +1,6 @@
 # pinn_gray_box
 
-**PINN gray-box** para o forno de vidro float (v0.5.0): uma rede neural pequena
+**PINN gray-box** para o forno de vidro float (v0.6.0): uma rede neural pequena
 que prevê a potência de gás natural (`Q̂_NG`) a partir de uma **janela temporal
 de 24 h** de medições e é obrigada a respeitar o balanço diferencial de energia
 do forno, derivado do artigo gray-box do projeto. A temperatura do banho entra
@@ -11,13 +11,18 @@ no **MLflow**; os dados são versionados com **DVC**.
 O objetivo não é acurácia máxima, e sim responder a uma pergunta: **uma rede
 pequena com física explícita supera o gray-box estacionário e ainda entrega
 parâmetros interpretáveis?** A resposta é sim. No teste a PINN reduz o RMSE em
-39% frente ao baseline linear (3,66 MW contra 6,01 MW) e a inclinação implícita
-de pull sai em **4,03 GJ/t** — dentro do envelope do artigo (3,6–6,6 GJ/t),
-contra 1,42 GJ/t do baseline e 3,41 GJ/t da versão 0.1.0.
+**42,6%** frente ao baseline linear (3,45 MW contra 6,01 MW) e a inclinação
+implícita de pull sai em **4,04 GJ/t** — dentro do envelope do artigo
+(3,6–6,6 GJ/t), contra 1,42 GJ/t do baseline e 3,41 GJ/t da versão 0.1.0.
 
-📄 Documentação: [`docs/arquitetura.md`](docs/arquitetura.md) (como o modelo é
-montado) e [`docs/treinamento_resultados.md`](docs/treinamento_resultados.md)
-(treinamento, grid, resultados e testes).
+O viés de regime do período de teste (−2,92 MW, com o forno em boosting quase
+constante) está diagnosticado e **não** foi fechado por modelagem: a causa é a
+mudança de relação entre boosting e gás, que treino e validação não contêm.
+
+📄 Documentação: [`docs/relatorio_tecnico.md`](docs/relatorio_tecnico.md)
+(relatório completo), [`docs/arquitetura.md`](docs/arquitetura.md) (como o modelo
+é montado) e [`docs/treinamento_resultados.md`](docs/treinamento_resultados.md)
+(treinamento, grids, resultados e testes).
 
 ---
 
@@ -56,11 +61,13 @@ centrais** sobre o termopar medido (K/h):
 C_p · dT_bath/dt = η_c(T) · Q_NG + η_el · P_B − Q_0(t) − h_u · ṁ
 ```
 
-com três parâmetros identificados junto com a rede:
+com quatro parâmetros identificados junto com a rede:
 
 - `η_c(T)` — eficiência de combustão, linear na temperatura do banho;
 - `Q_0(t)` — perdas estruturais, com deriva linear no tempo;
-- `h_u` — entalpia útil por tonelada de vidro.
+- `h_u` — entalpia útil por tonelada de vidro;
+- `η_el` — fração da energia de boosting que entra no banho (identificada desde
+a v0.6.0; antes fixa em 1,0).
 
 Perda total:
 
@@ -69,7 +76,8 @@ L = L_data + λ_physics · L_physics + λ_bounds · L_bounds
 ```
 
 `L_data` ajusta `Q̂_NG`, `L_physics` é o resíduo quadrático do balanço e
-`L_bounds` penaliza `η_c ∉ [0,30; 0,60]` e `h_u ∉ [1500; 3000]` MJ/t. Como não há
+`L_bounds` penaliza `η_c ∉ [0,30; 0,60]`, `h_u ∉ [1500; 3000]` MJ/t e
+`η_el ∉ [0, 1]`. Como não há
 mais `T̂`, não há `λ_temp`. Os parâmetros físicos usam `learning_rate × 50`
 (`physics_lr_multiplier`). Detalhes e justificativas em
 [`docs/arquitetura.md`](docs/arquitetura.md).
@@ -95,12 +103,14 @@ pinn_gray_box/
 ├── configs/
 │   ├── base.yaml             # configuração padrão (logada inteira no MLflow)
 │   ├── grid.yaml             # 1ª rodada de tuning (7 trials)
-│   └── grid_refine.yaml      # 2ª rodada, em torno da janela de 48
+│   ├── grid_refine.yaml      # 2ª rodada, em torno da janela de 48
+│   └── grid_bias.yaml        # 3ª rodada, η_el identificado (3 trials)
 ├── data/
 │   ├── brutos/               # dataset.csv e demais tags (DVC)
 │   ├── processados/          # dataset_limpo_co2.parquet, pinn_v1_dataset.parquet (DVC)
 │   └── ...                   # dicionários de tags, tarifas, reanálise
 ├── docs/
+│   ├── relatorio_tecnico.md  # relatório completo (contexto, resultados, citações)
 │   ├── arquitetura.md        # arquitetura do modelo
 │   └── treinamento_resultados.md
 ├── src/pinn_gray_box/
@@ -185,7 +195,7 @@ Equivalente direto no CLI:
 ```bash
 .venv/bin/python -m pinn_gray_box train  --config configs/base.yaml --epochs 150
 .venv/bin/python -m pinn_gray_box tune   --grid configs/grid.yaml --epochs 120 --train-best
-.venv/bin/python -m pinn_gray_box test   --run-id 69a712be700642259ecfa84fc54394ef
+.venv/bin/python -m pinn_gray_box test   --run-id c1067fcb3e97455688b88a579a1faae2
 .venv/bin/python -m pinn_gray_box prepare --output data/processados/pinn_v1_dataset.parquet
 ```
 
@@ -193,34 +203,41 @@ Adicione `--no-mlflow` para rodar offline (nada é logado).
 
 ---
 
-## Resultados da v0.5.0
+## Resultados da v0.6.0
 
-Run final: `69a712be700642259ecfa84fc54394ef` (`best-tcn_w48_phys2`,
-experimento `pinn_gray_box`, tag `version=v0.5.0`).
+Run final: `c1067fcb3e97455688b88a579a1faae2` (`pinn-v0.6.0`,
+experimento `pinn_gray_box`, tag `version=v0.6.0`).
 
 | Split | PINN RMSE | Baseline OLS RMSE | PINN viés |
 |---|---|---|---|
-| treino | 1,96 MW | 2,60 MW | −0,12 MW |
-| validação | 2,32 MW | 3,63 MW | −0,41 MW |
-| teste | 3,66 MW | 6,01 MW | −3,15 MW |
+| treino | 1,96 MW | 2,60 MW | −0,09 MW |
+| validação | 2,31 MW | 3,63 MW | −0,22 MW |
+| teste | 3,45 MW | 6,01 MW | −2,92 MW |
 
-Parâmetros: `η_c(1150 °C) = 0,495`, `h_u = 1997 MJ/t`, `Q_0 = 8,76 MW`
-(+1,41 MW/ano), inclinação implícita de pull = **4,03 GJ/t, dentro do envelope**
-(3,6–6,6 GJ/t). RMSE do resíduo físico no teste: 1,98 MW com `dT/dt` medido.
+Parâmetros: `η_c(1150 °C) = 0,495`, `h_u = 1997 MJ/t`, `Q_0 = 8,71 MW`
+(+1,42 MW/ano), `η_el = 0,956` e inclinação implícita de pull = **4,04 GJ/t,
+dentro do envelope** (3,6–6,6 GJ/t). RMSE do resíduo físico no teste: 1,91 MW com
+`dT/dt` medido.
 
-A arquitetura nova melhora a validação (2,32 contra 2,53 MW da v0.1) e coloca a
-inclinação dentro do envelope, mas o RMSE de teste sobe 0,26 MW: o teste é um
-regime que o treino não vê (boosting ligado em 93,6% do teste contra 24,2% do
-treino, pull médio 27% maior) e o modelo erra o nível em −3,15 MW. Análise
-completa, grids e testes em
-[`docs/treinamento_resultados.md`](docs/treinamento_resultados.md).
+Em relação à v0.5.0, a identificação de `η_el` melhora validação (2,31 contra
+2,32), teste (3,45 contra 3,66), viés (−2,92 contra −3,15) e resíduo físico
+(1,91 contra 1,98), e mantém a inclinação no envelope. O estudo de sementes, no
+entanto, mostra que o ganho é menor que o desvio entre sementes.
+
+O que **não** foi resolvido: o viés de regime do teste. O período tem boosting
+ligado em 94,5% do tempo (contra 24,9% do treino) e a relação `Q_NG ~ P_B` muda
+de sinal entre validação (−3,28) e teste (+0,96 MW/MW), então o modelo subestima o
+gás em ~2,9 MW. Nenhum valor fisicamente admissível de `η_el` corrige isso — a
+solução é validação com origem rolante. Diagnóstico completo, grids e testes em
+[`docs/treinamento_resultados.md`](docs/treinamento_resultados.md); relatório
+completo em [`docs/relatorio_tecnico.md`](docs/relatorio_tecnico.md).
 
 ---
 
 ## Testes
 
 ```bash
-make tests        # 42 casos, ~2 s
+make tests        # 45 casos, ~2 s
 ```
 
 Os testes cobrem o sinal/unidades do resíduo físico, a **convergência de segunda
@@ -239,9 +256,9 @@ Os resultados ficam em dois lugares:
   quatro arquivos em `tests/`.
 
 Foi o teste de derivada da v0.1 que expôs um fator `t_std` aplicado duas vezes em
-`C_p·dT/dt` (RMSE de teste caiu de 3,59 para 3,40 MW após a correção). Na v0.5 o
-mesmo teste garante que a diferença finita central, agora usada no treino,
-converge para a derivada analítica quando `dt` diminui.
+`C_p·dT/dt` (RMSE de teste caiu de 3,59 para 3,40 MW após a correção). Da v0.5 em
+diante o mesmo teste garante que a diferença finita central, agora usada no
+treino, converge para a derivada analítica quando `dt` diminui.
 
 ---
 
@@ -260,7 +277,7 @@ O workflow `.github/workflows/release.yml` roda a cada push em `main`/`master`
    release no GitHub com as notas geradas e os dois artefatos anexados.
 
 A primeira execução (sem tags) publica a versão atual do `pyproject.toml`
-(`v0.5.0`). Para conferir o que sairia antes de enviar:
+(`v0.6.0`). Para conferir o que sairia antes de enviar:
 
 ```bash
 python scripts/release.py
@@ -275,13 +292,15 @@ release).
 ## MLflow e DVC
 
 Cada run registra a configuração completa (incluindo `data/window_length`,
-`model/backbone`, `physics/derivative`), as métricas por época (`loss_total`,
-`loss_data`, `loss_physics`, `loss_bounds`, RMSE, `η_c`, `Q_0`,
-`implied_pull_slope_gj_per_t` e `implied_slope_in_envelope`), o modelo com scaler,
-checkpoint e os artefatos de avaliação em `evaluation/` (curvas de perda,
-previsto vs. medido, resíduos, paridade, sensibilidade, `test_predictions.csv`
-com `d_temp_dt_measured_k_per_h`, `identified_parameters.json` e
-`run_summary.json`). Todos os runs carregam a tag `version=v0.5.0`.
+`model/backbone`, `physics/derivative`, limites de `η_c`/`h_u`/`η_el`), as
+métricas por época (`loss_total`, `loss_data`, `loss_physics`, `loss_bounds`,
+RMSE, `η_c`, `Q_0`, `η_el`, `implied_pull_slope_gj_per_t` e
+`implied_slope_in_envelope`), o modelo com scaler, checkpoint e os artefatos de
+avaliação em `evaluation/` (curvas de perda, previsto vs. medido, resíduos,
+paridade, sensibilidade, `test_predictions.csv` com
+`d_temp_dt_measured_k_per_h`, `pull_tph`, `p_b_mw`, `boost_on`,
+`identified_parameters.json` e `run_summary.json`). Todos os runs carregam a tag
+`version=v0.6.0`.
 
 O dataset processado é versionado pelo DVC (`pinn_v1_dataset.parquet.dvc`); os
 dados brutos já estavam. `make data-push` publica novas versões no remote.

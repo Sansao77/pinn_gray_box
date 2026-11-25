@@ -125,3 +125,34 @@ def test_bounds_gradient_pushes_parameters_inwards():
     penalty_low = bounds_penalty(eta_low, h_u, ETA_BOUNDS, H_U_BOUNDS)
     (grad_low,) = torch.autograd.grad(penalty_low, eta_low)
     assert grad_low.item() < 0  # ... and raises it when it is too low
+
+
+def test_booster_efficiency_penalty_uses_its_own_bounds():
+    inside = bounds_penalty(
+        torch.tensor([0.45]),
+        torch.tensor([2000.0]),
+        ETA_BOUNDS,
+        H_U_BOUNDS,
+        eta_el=torch.tensor(0.30),
+        eta_el_bounds=(0.0, 1.0),
+    )
+    above = bounds_penalty(
+        torch.tensor([0.45]),
+        torch.tensor([2000.0]),
+        ETA_BOUNDS,
+        H_U_BOUNDS,
+        eta_el=torch.tensor(1.20),
+        eta_el_bounds=(0.0, 1.0),
+    )
+    below = bounds_penalty(
+        torch.tensor([0.45]),
+        torch.tensor([2000.0]),
+        ETA_BOUNDS,
+        H_U_BOUNDS,
+        eta_el=torch.tensor(-0.25),
+        eta_el_bounds=(0.0, 1.0),
+    )
+    assert inside.item() == 0.0
+    assert above.item() == pytest.approx(0.20, rel=1e-5)
+    # The lower edge is 0, so the penalty is normalised by the upper one.
+    assert below.item() == pytest.approx(0.25, rel=1e-5)

@@ -133,6 +133,7 @@ class EpochMetrics:
     h_u: float
     eta_c_slope: float
     q0_trend: float
+    eta_el: float
     implied_pull_slope_gj_per_t: float
     implied_slope_in_envelope: float
 
@@ -155,7 +156,11 @@ def _forward_loss(
     loss_data = torch.mean((out["q_hat_norm"] - batch.y_q) ** 2)
     q_std = model.q_std
     loss_physics = torch.mean((out["residual_mw"] / q_std) ** 2)
-    loss_bounds = torch.mean(model.bounds(out["eta_c"], cfg.loss.eta_c_bounds, cfg.loss.h_u_bounds))
+    loss_bounds = torch.mean(
+        model.bounds(
+            out["eta_c"], cfg.loss.eta_c_bounds, cfg.loss.h_u_bounds, cfg.loss.eta_el_bounds
+        )
+    )
     total = (
         loss_data
         + cfg.loss.lambda_physics * loss_physics
@@ -217,6 +222,7 @@ def evaluate(model: PINNGrayBox, data: Tensors, cfg: Config, batch_size: int = 4
         h_u=float(model.h_u.detach()),
         eta_c_slope=float(model.eta_c_slope.detach()),
         q0_trend=float(model.q0_trend.detach()),
+        eta_el=float(model.eta_el.detach()),
         implied_pull_slope_gj_per_t=slope,
         implied_slope_in_envelope=in_envelope,
     )
@@ -235,7 +241,7 @@ def train(
     torch.manual_seed(tc.seed)
     np.random.seed(tc.seed)
 
-    physics_names = {"eta_c_base", "eta_c_slope", "h_u", "q0_raw", "q0_trend"}
+    physics_names = {"eta_c_base", "eta_c_slope", "h_u", "q0_raw", "q0_trend", "eta_el"}
     net_params, physics_params = [], []
     for name, param in model.named_parameters():
         (physics_params if name in physics_names else net_params).append(param)

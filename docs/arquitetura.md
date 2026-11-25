@@ -1,11 +1,14 @@
-# Arquitetura — PINN gray-box v0.5.0
+# Arquitetura — PINN gray-box v0.6.0
 
 Este documento descreve **como o modelo está montado**: o que veio do artigo
 gray-box, o que foi acrescentado para virar uma PINN, como os dados entram, quais
 equações a rede precisa satisfazer e por que cada peça existe. O treinamento, os
 resultados e os testes estão em [`treinamento_resultados.md`](treinamento_resultados.md).
 
-Versão: `0.5.0` — backbone temporal, temperatura do banho **medida** no balanço.
+Versão: `0.6.0` — backbone temporal, temperatura do banho **medida** no balanço e
+`η_el` identificado. Resultados e diagnóstico do viés em
+[`treinamento_resultados.md`](treinamento_resultados.md) e
+[`relatorio_tecnico.md`](relatorio_tecnico.md).
 
 ---
 
@@ -14,7 +17,7 @@ Versão: `0.5.0` — backbone temporal, temperatura do banho **medida** no balan
 A v0.1.0 mostrou que a hipótese vale a pena: RMSE de teste 43,1% abaixo do
 baseline OLS e inclinação de pull implícita em 3,41 GJ/t, perto do envelope
 teórico de 3,6–6,6 GJ/t. Também expôs duas limitações **estruturais**, e é
-exatamente isso que a v0.5.0 ataca:
+exatamente isso que a v0.5.0 atacou:
 
 | Limitação na v0.1.0 | Consequência | Mudança na v0.5.0 |
 |---|---|---|
@@ -79,9 +82,12 @@ irrelevante, já que ela é um dado de entrada.
 | `η_c(T)` | `η_c,base + η_c,slope · (T_bath − 1150)/100` | eficiência de combustão caindo com temperatura de banho |
 | `Q_0(t)` | `softplus(q0_raw) + q0_trend · t[anos]` | perdas estruturais com deriva lenta (desgaste de refratário, fuligem em regenerador) |
 | `h_u` | escalar aprendível | entalpia útil por tonelada de vidro |
+| `η_el` | escalar aprendível, limitado a [0, 1] | fração da energia de boosting que entra no banho (desde a v0.6.0; antes fixo em 1,0) |
 
 `η_c` e `h_u` ficam **sem clamp**: os limites são impostos por penalidade ReLU
-(seção 5). Assim o valor identificado é inspecionável.
+(seção 5). Assim o valor identificado é inspecionável. `η_el` é `nn.Parameter`
+inicializado em 1,0 e limitado por penalidade a [0, 1] — a restrição é física
+(não existe eficiência negativa nem acima de 100 %), não um ajuste.
 
 ---
 
@@ -171,9 +177,9 @@ janela (24 × 5, normalizada)
   ordem da v0.1.0 — a capacidade extra vem da janela, não de largura).
 - **Buffers**: `q_mean`/`q_std` no `state_dict`; o checkpoint carrega a
   normalização junto.
-- **Cinco parâmetros físicos**: `eta_c_base`, `eta_c_slope`, `h_u`, `q0_raw`
-  (softplus garante `Q_0 > 0`), `q0_trend`, inicializados em `η_c = 0,45`,
-  `h_u = 2000 MJ/t`, `Q_0 = 8 MW`.
+- **Seis parâmetros físicos**: `eta_c_base`, `eta_c_slope`, `h_u`, `q0_raw`
+  (softplus garante `Q_0 > 0`), `q0_trend` e `eta_el`, inicializados em
+  `η_c = 0,45`, `h_u = 2000 MJ/t`, `Q_0 = 8 MW`, `η_el = 1,0`.
 
 ### Perdas
 
@@ -181,7 +187,7 @@ janela (24 × 5, normalizada)
 |---|---|---|
 | `L_data` | MSE normalizado de `Q̂_NG` no último passo | 1 |
 | `L_physics` | média do quadrado do resíduo de (1) / `q_std²` | `λ_physics = 2` |
-| `L_bounds` | `ReLU(0,30−η_c)/0,30 + ReLU(η_c−0,60)/0,60 + idem para h_u ∈ [1500, 3000]` | `λ_bounds = 1` |
+| `L_bounds` | `ReLU(0,30−η_c)/0,30 + ReLU(η_c−0,60)/0,60 + idem para h_u ∈ [1500, 3000] + idem para η_el ∈ [0, 1]` | `λ_bounds = 1` |
 
 `L_total = L_data + λ_physics·L_physics + λ_bounds·L_bounds`
 
@@ -228,11 +234,17 @@ a GRU fica no grid como contraponto recorrente.
 converge O(dt²) e não introduz nós/suavização extra além da mediana móvel já
 aplicada. Uma spline suavizada só se justificaria com cadência irregular severa.
 
-**Sem clamp em `η_c` e `h_u`**: limites via penalidade, para que o valor
+**Sem clamp em `η_c`, `h_u` e `η_el`**: limites via penalidade, para que o valor
 identificado seja auditável.
 
+**`η_el` identificado em vez de fixo (v0.6.0).** Fixar `η_el = 1,0` equivale a
+afirmar que toda a energia elétrica de boosting entra no vidro — uma hipótese do
+artigo, não uma medição. Com o parâmetro livre, o dado escolhe: convergiu para
+0,956. O diagnóstico que motivou a mudança (e o motivo de ela não fechar o viés
+de regime) está em [`treinamento_resultados.md`](treinamento_resultados.md) §6.
+
 **Learning rate separado para parâmetros físicos** (`physics_lr_multiplier = 50`).
-Os cinco escalares recebem gradientes ordens de grandeza menores que os pesos da
+Os escalares físicos recebem gradientes ordens de grandeza menores que os pesos da
 rede. Sem o multiplicador, `h_u` ficava congelado no valor inicial — efeito
 observado e corrigido na v0.1.0, mantido aqui.
 
@@ -245,11 +257,18 @@ físicas, então o formato `pt2` do MLflow exigiria `input_example` artificial.
 
 ---
 
-## 7. Limitações conhecidas da v0.5.0
+## 7. Limitações conhecidas da v0.6.0
 
-- **`C_p` e `η_el` fixos** (1500 MJ/K e 1,0), herdados do artigo; não são
-  identificados nesta versão. É a maior fonte de erro sistemático na inclinação
-  implícita (`h_u/η_c`).
+- **`C_p` fixo em 1.500 MJ/K**, herdado do artigo; é o único parâmetro ainda
+  totalmente imposto e a maior fonte de erro sistemático na inclinação implícita
+  (`h_u/η_c`).
+- **`η_el` só é identificável se a relação boosting↔gás for estável**, o que não
+  vale entre validação e teste (a inclinação OLS `Q_NG ~ P_B` muda de −3,28 para
+  +0,96 MW/MW). O 0,956 deve ser lido como limite superior imposto pelos dados de
+  treino/validação, não como eficiência medida.
+- **Validação e teste são regimes atípicos**: boosting ligado em 98,8 % da
+  validação e 94,5 % do teste, contra 24,9 % do treino. É a causa do viés de
+  −2,9 MW no teste e da seleção de checkpoint na época 5.
 - **`dT/dt` herda o ruído do termopar**: a mediana móvel reduz, mas não elimina;
   a variância da derivada cresce com `1/dt`.
 - **Campo receptivo de 15 amostras** no TCN padrão: só 7,5 h de contexto chegam

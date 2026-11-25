@@ -88,6 +88,9 @@ def run_training(cfg: Config, logger: RunLogger, verbose: bool = True):
     logger.dataset(frames["val"], "split_val")
     logger.dataset(frames["test"], "split_test")
 
+    # Seed before building the model: ``cfg.train.seed`` must control the weight
+    # initialisation too, otherwise two runs with the same config differ.
+    torch.manual_seed(cfg.train.seed)
     model = build_model(cfg, scaler)
     logger.metrics({"model/n_parameters": model.n_parameters()}, step=0)
     logger.params(

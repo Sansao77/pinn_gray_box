@@ -55,7 +55,7 @@ def balance_residual(
     eta_c: torch.Tensor,
     q0_mw: torch.Tensor,
     cp_mj_per_k: float,
-    eta_el: float,
+    eta_el: torch.Tensor | float,
     h_u_mj_per_t: torch.Tensor,
 ) -> PhysicsTerms:
     """Assemble ``C_p dT/dt - (eta_c Q_NG + eta_el P_B - Q_0 - h_u mdot)``."""
@@ -77,6 +77,8 @@ def bounds_penalty(
     h_u_mj_per_t: torch.Tensor,
     eta_c_bounds: tuple[float, float],
     h_u_bounds: tuple[float, float],
+    eta_el: torch.Tensor | float | None = None,
+    eta_el_bounds: tuple[float, float] = (0.0, 1.0),
 ) -> torch.Tensor:
     """ReLU plausibility penalty of the specification, in relative units.
 
@@ -88,4 +90,12 @@ def bounds_penalty(
     eta_pen = torch.relu(lo - eta_c) / lo + torch.relu(eta_c - hi) / hi
     lo, hi = h_u_bounds
     hu_pen = torch.relu(lo - h_u_mj_per_t) / lo + torch.relu(h_u_mj_per_t - hi) / hi
-    return eta_pen + hu_pen
+    penalty = eta_pen + hu_pen
+    if eta_el is not None:
+        lo, hi = eta_el_bounds
+        eta_el_t = eta_el if torch.is_tensor(eta_el) else torch.tensor(float(eta_el), dtype=penalty.dtype)
+        # eta_el can legitimately be bounded at 0, so normalise by the far edge
+        # instead of the lower bound (which would divide by zero).
+        scale = hi if hi > 0 else 1.0
+        penalty = penalty + (torch.relu(lo - eta_el_t) + torch.relu(eta_el_t - hi)) / scale
+    return penalty
