@@ -1,0 +1,192 @@
+{
+  "metrics": {
+    "train_rmse_mw": 1.959225,
+    "train_mae_mw": 1.321389,
+    "train_bias_mw": -0.09214,
+    "train_r2_mw": 0.740993,
+    "train_mape_mw": 2.853073,
+    "train_physics_rmse_mw": 1.720627,
+    "train_eta_c_mean": 0.501284,
+    "train_q0_mw_mean": 9.374077,
+    "train_n_windows": 11345.0,
+    "val_rmse_mw": 2.308936,
+    "val_mae_mw": 1.693729,
+    "val_bias_mw": -0.216142,
+    "val_r2_mw": 0.363603,
+    "val_mape_mw": 3.492494,
+    "val_physics_rmse_mw": 1.719932,
+    "val_eta_c_mean": 0.535313,
+    "val_q0_mw_mean": 10.236588,
+    "val_n_windows": 2388.0,
+    "test_rmse_mw": 3.446697,
+    "test_mae_mw": 3.06302,
+    "test_bias_mw": -2.91843,
+    "test_r2_mw": -1.884074,
+    "test_mape_mw": 5.619295,
+    "test_physics_rmse_mw": 1.905397,
+    "test_eta_c_mean": 0.518141,
+    "test_q0_mw_mean": 10.46415,
+    "test_n_windows": 2389.0,
+    "train_baseline_rmse_mw": 2.602969,
+    "train_baseline_mae_mw": 1.94051,
+    "train_baseline_bias_mw": 0.003632,
+    "train_baseline_r2_mw": 0.542827,
+    "train_baseline_mape_mw": 4.201408,
+    "val_baseline_rmse_mw": 3.625828,
+    "val_baseline_mae_mw": 3.084574,
+    "val_baseline_bias_mw": -2.682831,
+    "val_baseline_r2_mw": -0.569346,
+    "val_baseline_mape_mw": 6.124825,
+    "test_baseline_rmse_mw": 6.005662,
+    "test_baseline_mae_mw": 5.684216,
+    "test_baseline_bias_mw": -5.569078,
+    "test_baseline_r2_mw": -7.756322,
+    "test_baseline_mape_mw": 10.458291,
+    "baseline_intercept_mw": 38.342973,
+    "baseline_pull_slope_gj_per_t": 1.422991,
+    "baseline_boosting_slope": -2.116327,
+    "test_rmse_improvement_vs_baseline_pct": 42.609198,
+    "eta_c_at_median_bath": 0.494878,
+    "eta_c_intercept": 0.496304,
+    "eta_c_slope_per_100k": -0.099824,
+    "h_u_mj_per_t": 1997.187134,
+    "q0_mw": 8.714937,
+    "q0_trend_mw_per_year": 1.421824,
+    "eta_el": 0.955973,
+    "cp_mj_per_k": 1500.0,
+    "cp_identified": 0.0,
+    "implied_pull_slope_gj_per_t": 4.035719,
+    "implied_slope_in_envelope": 1.0,
+    "envelope_lo_gj_per_t": 3.6,
+    "envelope_hi_gj_per_t": 6.6,
+    "train_selection_score_mw": 1.959225,
+    "val_selection_score_mw": 2.308936,
+    "test_selection_score_mw": 3.446697
+  },
+  "architecture": {
+    "backbone": "tcn",
+    "window_length": 48,
+    "window_stride": 1,
+    "input_features": "base",
+    "regime_features": [],
+    "cp_identified": false,
+    "checkpoint_selection": "val_loss",
+    "physics_derivative": "finite_difference_of_measured_t_bath"
+  },
+  "graybox_baseline_coefficients": {
+    "intercept_mw": 38.34297337605733,
+    "pull_slope_mw_per_tph": 0.3952753424164889,
+    "boosting_slope": -2.1163273965379834
+  },
+  "identified_parameters": {
+    "eta_c_at_median_bath": 0.4948776662349701,
+    "eta_c_intercept": 0.4963037371635437,
+    "eta_c_slope_per_100k": -0.09982381016016006,
+    "h_u_mj_per_t": 1997.1871337890625,
+    "q0_mw": 8.714937210083008,
+    "q0_trend_mw_per_year": 1.4218236207962036,
+    "eta_el": 0.9559729695320129,
+    "cp_mj_per_k": 1500.0,
+    "cp_identified": 0.0,
+    "implied_pull_slope_gj_per_t": 4.035718865600997,
+    "implied_slope_in_envelope": 1.0,
+    "envelope_lo_gj_per_t": 3.6,
+    "envelope_hi_gj_per_t": 6.6
+  },
+  "best_epoch": 5,
+  "config": {
+    "data": {
+      "raw_path": "data/brutos/dataset.csv",
+      "start": "2022-11-01",
+      "end": "2024-02-21",
+      "lhv_bounds": [
+        7000.0,
+        10500.0
+      ],
+      "pull_bounds": [
+        200.0,
+        1500.0
+      ],
+      "min_q_ng_mw": 5.0,
+      "temp_bounds": [
+        200.0,
+        1750.0
+      ],
+      "interp_limit_hours": 2.0,
+      "temp_smooth_samples": 5,
+      "train_frac": 0.7,
+      "val_frac": 0.15,
+      "test_frac": 0.15,
+      "window_length": 48,
+      "window_stride": 1,
+      "regime_features": false
+    },
+    "model": {
+      "backbone": "tcn",
+      "tcn_channels": [
+        32,
+        32,
+        32
+      ],
+      "tcn_kernel_size": 3,
+      "gru_hidden": 48,
+      "gru_layers": 1,
+      "hidden_layers": [
+        32,
+        32
+      ],
+      "activation": "tanh",
+      "cp_mj_per_k": 1500.0,
+      "identify_cp": false,
+      "eta_el": 1.0,
+      "eta_c_init": 0.45,
+      "h_u_init": 2000.0,
+      "q0_init": 8.0,
+      "t_ref_c": 1150.0,
+      "dropout": 0.0
+    },
+    "loss": {
+      "lambda_physics": 2.0,
+      "lambda_bounds": 1.0,
+      "eta_c_bounds": [
+        0.3,
+        0.6
+      ],
+      "h_u_bounds": [
+        1500.0,
+        3000.0
+      ],
+      "eta_el_bounds": [
+        0.0,
+        1.0
+      ],
+      "cp_bounds": [
+        1200.0,
+        1800.0
+      ]
+    },
+    "train": {
+      "epochs": 150,
+      "batch_size": 512,
+      "learning_rate": 0.001,
+      "weight_decay": 1e-05,
+      "grad_clip": 5.0,
+      "physics_lr_multiplier": 50.0,
+      "seed": 42,
+      "lr_min_frac": 0.02,
+      "eval_every": 5,
+      "num_workers": 0,
+      "selection": "val_loss",
+      "selection_envelope_penalty_mw": 0.5
+    },
+    "tracking": {
+      "tracking_uri": "http://127.0.0.1:5000",
+      "experiment": "pinn_gray_box",
+      "run_name": "pinn-v0.6.0",
+      "log_model": true,
+      "register_model": false,
+      "registered_model_name": "pinn_gray_box_furnace"
+    },
+    "output_dir": "artifacts/runs"
+  }
+}

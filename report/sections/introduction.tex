@@ -1,0 +1,71 @@
+\section{Introdução}
+\label{sec:introducao}
+
+\subsection{Contexto e problema}
+
+O forno de vidro float consome gás natural para manter o banho de estanho e a
+massa de vidro na faixa de 1.100--1.200~°C. A potência útil é gasta em três
+frentes: aquecer a carga até a temperatura de trabalho, compensar perdas
+estruturais (refratário, regeneradores, aberturas) e cobrir a energia injetada
+pelo \emph{boosting} elétrico, que compensa a perda de calor na soleira. Prever
+essa potência com antecedência é o insumo básico de programação de combustível e
+de detecção de deriva de eficiência.
+
+Modelos puramente orientados por dados são flexíveis, mas produzem coeficientes
+sem significado físico e extrapolam mal quando o regime operacional muda. Modelos
+\emph{gray-box} estacionários, por outro lado, têm estrutura interpretável, mas
+não absorvem a variação operacional sem inflar um de seus coeficientes globais.
+Redes neurais com restrições físicas (PINNs) ocupam o meio-termo: a física entra
+como termo de perda e a rede aprende o desvio em torno dela
+\citep{raissi2019pinn,karniadakis2021piml}.
+
+Este trabalho investiga uma pergunta de engenharia precisa: \emph{um modelo
+híbrido pequeno, com o balanço de energia do forno imposto como restrição, prevê
+o consumo de gás melhor que o gray-box estacionário e ainda entrega parâmetros
+físicos interpretáveis?} A resposta obtida é afirmativa, com ressalvas
+quantificadas que este relatório documenta sem suavizar.
+
+\subsection{Objetivo e abordagem}
+
+O objetivo é construir e avaliar um modelo que prevê a potência de gás natural
+($\hat{Q}_{NG}$, em MW) a partir de uma janela causal de 24~h de medições, com a
+temperatura do banho tratada como \emph{medição de termopar} e sua derivada
+obtida por diferenças finitas. A física é imposta pela forma transiente do
+balanço de energia:
+\begin{equation}
+  \cp \frac{dT_{\text{bath}}}{dt}
+  = \eta_c(T)\,Q_{NG} + \eta_{el} P_B - Q_0(t) - h_u \dot{m},
+  \label{eq:balanco}
+\end{equation}
+com $\cp$ a capacidade térmica do banho, $\eta_c(T)$ a eficiência de combustão,
+$\eta_{el}$ a fração da energia de \emph{boosting} que entra no banho, $Q_0(t)$ as
+perdas estruturais, $h_u$ a entalpia útil por tonelada e $\dot{m}$ a produção.
+
+A avaliação combina três camadas: um split cronológico fixo (70/15/15 com
+embargo), uma validação \emph{walk-forward} purgada de quatro folds e um ensemble
+de cinco sementes. A separação é deliberada: o split fixo responde ``o modelo
+funciona?'', o walk-forward responde ``quanto isso se sustenta no tempo?'' e o
+ensemble pergunta ``quanto do erro é variância de inicialização?''.
+
+\subsection{Principais contribuições}
+
+\begin{enumerate}
+  \item Um modelo híbrido de 9.063 parâmetros que reduz o RMSE de teste em
+        42,6\% frente ao baseline OLS (3,447 contra 6,006~MW).
+  \item Identificação de uma inclinação implícita de consumo de 4,036~GJ/t ---
+        dentro do envelope de plausibilidade de 3,6--6,6~GJ/t --- sem ajuste
+        manual, contra 1,423~GJ/t do baseline; a propriedade se mantém em todos
+        os folds walk-forward.
+  \item Uma leitura honesta de generalização: RMSE walk-forward de
+        $3{,}150 \pm 1{,}407$~MW, viés de $-0{,}790 \pm 2{,}893$~MW e ganho sobre
+        o baseline variando de $-37\%$ a $+58\%$ entre folds.
+  \item Um diagnóstico do viés de regime que mostra por que ele não é corrigível
+        por parâmetro, e a rejeição medida de três mudanças de modelo
+        (descritores de regime, identificação de $\cp$, seleção multiobjetivo).
+\end{enumerate}
+
+O restante do relatório descreve os dados e o protocolo
+(Seção~\ref{sec:metodologia}), apresenta os resultados
+(Seção~\ref{sec:resultados}) e conclui com limitações e trabalhos futuros
+(Seção~\ref{sec:conclusao}). Materiais complementares estão no
+Apêndice~\ref{sec:apendice}.

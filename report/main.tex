@@ -1,0 +1,86 @@
+\documentclass[11pt,a4paper]{article}
+
+% ---------------------------------------------------------------------------
+% Motor: o template alvo é Overleaf/pdfLaTeX (babel-portuguese + T1 + lmodern).
+% O TeX Live desta máquina não tem o pacote de idioma português, então o
+% documento também compila com XeLaTeX/polyglossia (mesmo layout e tipografia).
+% ---------------------------------------------------------------------------
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern}
+  \usepackage[brazilian]{babel}
+\else
+  \usepackage{fontspec}
+  \usepackage{polyglossia}
+  \setmainlanguage{portuguese}
+  \setotherlanguage{english}
+\fi
+
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{amsmath,amssymb}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[round]{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf,justification=raggedright,singlelinecheck=false}
+% Sem padrões de hifenização pt-BR no TeX local, deixa o TeX esticar espaços em
+% vez de invadir a margem. No Overleaf/pdfLaTeX a hifenização já resolve.
+\setlength{\emergencystretch}{3em}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{1.2em}
+
+\newcommand{\mw}{\,\text{MW}}
+\newcommand{\gj}{\,\text{GJ/t}}
+\newcommand{\cp}{\ensuremath{C_p}}
+
+\title{\bfseries PINN gray-box para o forno de vidro float:\\
+modelo híbrido de energia com validação walk-forward}
+\author{Documentação científica do repositório \texttt{pinn\_gray\_box}}
+\date{Versão 0.7.0 --- dezembro de 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+\noindent
+Este relatório documenta um modelo híbrido (\emph{physics-informed neural
+network}, PINN) que prevê a potência de gás natural de um forno de vidro float a
+partir de janelas de 24~h de medições, impondo o balanço diferencial de energia
+do forno como perda de treino. Sobre 16.275 amostras de 30~min (nov/2022 a
+fev/2024), a PINN reduz o RMSE de teste em 42,6\% frente a um gray-box
+estacionário ajustado por mínimos quadrados (3,447 contra 6,006~MW) e identifica
+uma inclinação implícita de consumo de 4,036~GJ/t, dentro do envelope de
+plausibilidade de 3,6--6,6~GJ/t usado no projeto, enquanto o baseline entrega
+1,423~GJ/t. Uma validação walk-forward purgada de quatro folds mostra que o
+ganho não é estável (24,3\%, variando de $-37\%$ a $+58\%$) e que o viés de
+$-2{,}9$~MW do split fixo é uma amostra de uma distribuição centrada em
+$-0{,}79 \pm 2{,}89$~MW. Um ensemble de cinco sementes melhora a predição
+pontual (3,315~MW), mas cobre apenas 7,4\% de um intervalo nominal de 90\%: o
+erro dominante é de regime, não de inicialização. As três mudanças de modelo
+testadas na versão 0.7.0 (descritores de regime, identificação de $\cp$ e
+seleção multiobjetivo) foram medidas e rejeitadas.
+\end{abstract}
+
+\input{sections/introduction}
+\input{sections/methodology}
+\input{sections/results}
+\input{sections/conclusion}
+\input{sections/appendix}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

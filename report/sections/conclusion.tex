@@ -1,0 +1,45 @@
+\section{Conclusão}
+\label{sec:conclusao}
+
+O trabalho perguntou se um modelo híbrido pequeno, com o balanço de energia do
+forno imposto como restrição, supera o gray-box estacionário e ainda entrega
+parâmetros interpretáveis. A resposta é sim, com duas ressalvas quantificadas.
+
+No split fixo, a PINN reduz o RMSE de teste em 42,6\% (3,447 contra
+6,006~MW) e identifica uma inclinação implícita de 4,036~GJ/t, dentro do envelope
+de plausibilidade, contra 1,423~GJ/t do baseline. Essa propriedade física é o
+resultado mais robusto do estudo: permanece no envelope em todos os folds
+walk-forward e na maioria das sementes.
+
+A primeira ressalva é que o ganho não é estável no tempo. No walk-forward de
+quatro folds o RMSE é $3{,}150 \pm 1{,}407$~MW e o ganho sobre o baseline varia de
+$-37\%$ a $+58\%$; o viés de $-2{,}918$~MW do split fixo é uma \emph{draw} de uma
+distribuição centrada em $-0{,}790 \pm 2{,}893$~MW. Um número único de ganho não
+deve ser usado como expectativa operacional. A segunda ressalva é que o ensemble
+de sementes não é um intervalo de confiança: cobre 7,4\% de um intervalo nominal
+de 90\%, porque o erro é de regime, não de inicialização.
+
+As contribuições metodológicas são a leitura de generalização por walk-forward
+purgado, o diagnóstico de que o viés de regime não é corrigível por parâmetro
+(exigiria $\eta_{el} < 0$) e a rejeição medida de três mudanças de modelo na
+versão 0.7.0. Registrar um resultado negativo com a mesma evidência que um
+positivo é parte do resultado.
+
+\paragraph{Limitações.} (i) O split fixo superestima a estabilidade do viés;
+(ii) $\cp$ não é identificável com estes dados --- o termo de acumulação é pequeno
+e confundível com $Q_0$; (iii) $\eta_{el}$ só é identificável se a relação
+\emph{boosting}--gás for estável, o que não ocorre entre validação e teste; (iv) o
+campo receptivo do TCN (15 amostras) é menor que a janela de 48; (v) a incerteza
+está subcalibrada e não há intervalo de confiança nos parâmetros; (vi) $dT/dt$
+herda o ruído do termopar; (vii) a série é assimétrica em \emph{boosting} mesmo
+nos folds, de modo que o walk-forward fornece uma distribuição de desempenho, não
+um treino representativo do regime de teste.
+
+\paragraph{Trabalhos futuros.} Os passos com maior retorno esperado são:
+calibração honesta da incerteza por \emph{conformal prediction} sobre os resíduos
+walk-forward, que incorpora o erro de regime; injeção dos descritores de regime
+na cabeça do modelo (ou $\eta_{el} = f(\text{regime})$), em vez de canais
+constantes no \emph{backbone}; avaliação multi-horizonte (1--8~h), que é o uso
+operacional; treino mínimo maior nos folds (60--70\%), para separar o efeito de
+treino pequeno do efeito de regime; e um experimento dedicado de excitação
+térmica para tornar $\cp$ identificável.

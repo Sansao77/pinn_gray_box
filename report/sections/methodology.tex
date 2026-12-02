@@ -1,0 +1,229 @@
+\section{Metodologia}
+\label{sec:metodologia}
+
+\subsection{Bases de dados}
+
+A fonte é o histórico de tags industriais do forno (\texttt{data/brutos/dataset.csv}):
+121.435 registros e 90 colunas, cobrindo novembro de 2022 a fevereiro de 2024. O
+pipeline de preparação (\texttt{src/pinn\_gray\_box/data.py}) executa cinco
+etapas, nesta ordem:
+
+\begin{enumerate}
+  \item reamostragem em intervalos de 30~min e interpolação com limite de 2~h;
+  \item descarte de linhas sem medição de extração (cobertura de cerca de 30,6\%,
+        que é o que define a produção $\dot{m}$);
+  \item filtros de plausibilidade: poder calorífico em 7.000--10.500~kcal/Nm³,
+        \emph{pull} em 200--1.500~t/d, temperaturas em 200--1.750~°C e
+        $Q_{NG} \ge 5$~MW;
+  \item mediana móvel de 5 amostras nas temperaturas de termopar, para reduzir o
+        ruído da derivada;
+  \item deduplicação temporal.
+\end{enumerate}
+
+O resultado são \textbf{16.275 amostras} (parquet versionado por DVC). As
+variáveis de entrada da rede são cinco canais medidos --- tempo em horas,
+produção $\dot{m}$ (t/h), potência de \emph{boosting} $P_B$ (MW), temperatura da
+coroa $T_{\text{crown}}$ (°C) e temperatura do banho $T_{\text{bath}}$ (°C) ---
+além do alvo $Q_{NG}$ (MW). A separação entre coroa e banho é feita por tercis de
+termopares, critério herdado do artigo gray-box do projeto; a justificativa
+original desse critério é externa a este repositório.
+
+\paragraph{Divisão dos dados.} O split é cronológico, 70/15/15, com embargo de
+6 amostras (3~h) nas fronteiras. Um split aleatório vazaria estado térmico entre
+treino e teste, porque amostras vizinhas de 30~min descrevem o mesmo regime. As
+janelas são construídas \emph{dentro} de cada split, com as 47 primeiras linhas
+servindo apenas de aquecimento, de modo que nenhuma janela atravessa uma
+fronteira (Tabela~\ref{tab:splits}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Divisão cronológica dos dados e janelas efetivamente avaliadas. O
+  embargo de 3~h separa os blocos; as 12 amostras restantes (de 16.275) são
+  consumidas pelos dois embargos.}
+  \label{tab:splits}
+  \small
+  \begin{tabular}{lrrll}
+    \toprule
+    Split & Amostras & Janelas & Início & Fim \\
+    \midrule
+    Treino    & 11.392 & 11.345 & nov/2022 & out/2023 \\
+    Validação & 2.435  & 2.388  & out/2023 & dez/2023 \\
+    Teste     & 2.436  & 2.389  & dez/2023 & fev/2024 \\
+    \midrule
+    Total     & 16.263 & 16.122 & nov/2022 & fev/2024 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Assimetria de regime entre os splits.} O treino é dominado por
+\emph{boosting} desligado, com $P_B$ bimodal em 0 ou $\approx 3$~MW; validação e
+teste têm \emph{boosting} quase sempre ligado, mas em níveis diferentes. A
+relação empírica entre $Q_{NG}$ e $P_B$ chega a \emph{mudar de sinal} entre
+validação e teste (Tabela~\ref{tab:regime}). Esse fato, e não a arquitetura, é a
+origem do viés discutido na Seção~\ref{sec:resultados}.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Covariáveis por split. A inclinação OLS de $Q_{NG}$ sobre $P_B$ muda de
+  sinal entre validação e teste, o que torna $\eta_{el}$ não identificável de
+  forma estável.}
+  \label{tab:regime}
+  \small
+  \begin{tabular}{lrrr}
+    \toprule
+    Covariável & Treino & Validação & Teste \\
+    \midrule
+    \emph{boosting} ligado                & 24,9\%            & 98,8\% & 94,5\% \\
+    $P_B$ mediano (MW)                    & 0,00              & 2,98   & 1,80 \\
+    $P_B$ p90 (MW)                        & 3,00              & 3,01   & 1,81 \\
+    \emph{pull} médio (t/h)               & 27,0              & 34,0   & 34,2 \\
+    $T_{\text{bath}}$ médio (°C)          & 1.145,2           & 1.110,9& 1.128,4 \\
+    $T_{\text{crown}}$ médio (°C)         & 1.498             & 1.481  & 1.481 \\
+    $Q_{NG}$ médio (MW)                   & 47,5              & 49,4   & 53,9 \\
+    Inclinação OLS $Q_{NG} \sim P_B$ (MW/MW) & $-1{,}64$      & $-3{,}28$ & $+0{,}96$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Fluxo experimental}
+
+A Figura~\ref{fig:pipeline} resume o fluxo. Cada experimento parte da série
+limpa, constrói janelas causais de 48 amostras (24~h) com passo de uma amostra,
+normaliza as entradas com \emph{scaler} ajustado \emph{somente no treino} e treina
+a rede por 150 épocas. O checkpoint é selecionado pela perda total de validação;
+o teste é avaliado uma única vez, ao final, e nunca participa da seleção. Os
+experimentos são rastreados no MLflow (configuração completa, métricas por época,
+métricas finais por split, figuras e o checkpoint), e os dados são versionados
+com DVC.
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+      node distance=5mm and 7mm,
+      box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+                  inner sep=4pt, minimum height=9mm, text width=33mm},
+      arr/.style={-{Latex[length=2mm]}, line width=0.6pt},
+    ]
+    \node[box] (raw) {Tags industriais\\121.435 linhas};
+    \node[box, right=of raw] (clean) {Filtros, 30 min,\\mediana móvel};
+    \node[box, right=of clean] (split) {Split cronológico\\70/15/15 + embargo};
+    \node[box, below=of split] (win) {Janelas causais\\$[48 \times 5]$};
+    \node[box, left=of win] (net) {TCN causal\\$\rightarrow \hat{Q}_{NG}$};
+    \node[box, left=of net] (loss) {Perda\\dados + física + limites};
+    \node[box, below=of net] (eval) {Avaliação\\split fixo, walk\mbox{-}forward e ensemble};
+    \draw[arr] (raw) -- (clean);
+    \draw[arr] (clean) -- (split);
+    \draw[arr] (split) -- (win);
+    \draw[arr] (win) -- (net);
+    \draw[arr] (net) -- (loss);
+    \draw[arr] (loss.south) |- (eval.west);
+    \draw[arr] (net) -- (eval);
+  \end{tikzpicture}
+  \caption{Fluxo experimental. A física entra como termo de perda sobre a janela;
+  a avaliação ocorre em três protocolos independentes (split fixo, walk-forward
+  purgado e ensemble de sementes).}
+  \label{fig:pipeline}
+\end{figure}
+
+\subsection{Modelos e hiperparâmetros}
+
+\paragraph{Baseline gray-box.} O termo de comparação é o gray-box estacionário do
+artigo do projeto, ajustado por mínimos quadrados no treino:
+\begin{equation}
+  Q_{NG} = b_0 + b_1 \dot{m} + b_2 P_B ,
+  \label{eq:baseline}
+\end{equation}
+com $b_0 = 38{,}343$~MW, $b_1 = 0{,}3953$~MW/(t/h) e $b_2 = -2{,}1163$. O
+coeficiente $b_1$ corresponde a uma inclinação de 1,423~GJ/t (fator 3,6).
+
+\paragraph{PINN gray-box.} A rede recebe a janela $[48 \times 5]$ e devolve
+apenas $\hat{Q}_{NG}$ para o último passo. O \emph{backbone} é uma TCN causal com
+três blocos dilatados (dilatações 1--2--4, 32 canais, kernel 3)
+\citep{bai2018tcn}; a comparação com um GRU de 48 unidades ficou dentro de
+0,13~MW na validação, sem sinal para preferir recorrência. O balanço da
+Equação~\eqref{eq:balanco} é avaliado com $dT_{\text{bath}}/dt$ por diferenças
+finitas centrais sobre o termopar medido, em K/h --- não por autodiferenciação
+sobre uma temperatura prevista. Os parâmetros físicos são identificados junto com
+a rede, com o mesmo otimizador e \emph{learning rate} multiplicado por 50 (o
+gradiente deles vem de um único resíduo escalar, enquanto a rede recebe
+gradiente de milhares de janelas).
+
+A perda é
+\begin{equation}
+  \mathcal{L} = \mathcal{L}_{\text{data}}
+  + \lambda_{p}\,\mathcal{L}_{\text{phys}}
+  + \lambda_{b}\,\mathcal{L}_{\text{bounds}},
+  \label{eq:perda}
+\end{equation}
+em que $\mathcal{L}_{\text{data}}$ é o erro quadrático médio em $Q_{NG}$,
+$\mathcal{L}_{\text{phys}}$ é o resíduo da Equação~\eqref{eq:balanco} em MW e
+$\mathcal{L}_{\text{bounds}}$ penaliza a saída dos parâmetros dos intervalos
+físicos. A Tabela~\ref{tab:config} reúne a configuração final, idêntica à da
+versão 0.6.0.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Configuração final do run \texttt{84d25957} (versão 0.7.0). As opções
+  da versão 0.7.0 (descritores de regime, $\cp$ identificado, seleção
+  multiobjetivo) ficam desligadas por evidência experimental
+  (Tabela~\ref{tab:ablacao}).}
+  \label{tab:config}
+  \small
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Componente & Valor \\
+    \midrule
+    Janela / passo            & 48 amostras (24~h) / 1 \\
+    Backbone                  & TCN causal, canais [32, 32, 32], kernel 3 \\
+    Parâmetros totais         & 9.063 \\
+    $\cp$                     & 1.500~MJ/K (fixo) \\
+    $\eta_c(T)$               & linear, limites $[0{,}30;\ 0{,}60]$ \\
+    $h_u$                     & limites $[1.500;\ 3.000]$~MJ/t \\
+    $\eta_{el}$               & identificado, limites $[0;\ 1]$ \\
+    $\lambda_p$ / $\lambda_b$ & 2,0 / 1,0 \\
+    Otimizador                & AdamW, $10^{-3}$ (cosseno até 2\%), $10^{-5}$ \\
+    \emph{Batch} / épocas     & 512 / 150 \\
+    \emph{Grad. clipping}     & 5,0 \\
+    Semente                   & 42 \\
+    Seleção de checkpoint     & perda total de validação \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Protocolos de avaliação.} O split fixo avalia o modelo uma vez no
+período final. O \emph{walk-forward} usa origem expansiva: os primeiros 50\% da
+série formam o treino mínimo e os 50\% restantes são cortados em quatro blocos de
+teste iguais, cada um precedido por um bloco de validação do mesmo tamanho, com
+purga de 6 amostras entre blocos e \emph{scaler} refeito por fold. O ensemble
+treina a mesma receita com cinco sementes (42--46) e agrega as previsões.
+
+\subsection{Métricas de avaliação}
+
+Para $n$ janelas com valor medido $y_i$ e previsto $\hat{y}_i$, usam-se
+\begin{align}
+  \mathrm{RMSE} &= \sqrt{\tfrac{1}{n}\textstyle\sum_i (y_i-\hat{y}_i)^2}, &
+  \mathrm{MAE}  &= \tfrac{1}{n}\textstyle\sum_i |y_i-\hat{y}_i|, \\
+  \text{viés}   &= \tfrac{1}{n}\textstyle\sum_i (\hat{y}_i-y_i), &
+  \mathrm{MAPE} &= \tfrac{100}{n}\textstyle\sum_i |y_i-\hat{y}_i|/|y_i|,
+\end{align}
+além do coeficiente de determinação $R^2$ e do RMSE do resíduo do balanço de
+energia (a mesma quantidade usada como perda física, em MW). Duas métricas são
+específicas do problema:
+
+\begin{itemize}
+  \item \textbf{inclinação implícita de \emph{pull}}: $h_u/\eta_c$, em GJ/t,
+        comparada ao envelope de plausibilidade de 3,6--6,6~GJ/t definido em
+        \texttt{physics.py}. É um critério de sanidade, não um alvo de ajuste:
+        nenhum parâmetro é calibrado para cair dentro dele.
+  \item \textbf{cobertura e CRPS do ensemble}: cobertura é a fração de janelas
+        cujo valor medido cai no intervalo central de 90\% das cinco previsões;
+        o CRPS (\emph{continuous ranked probability score}) mede a qualidade
+        probabilística em MW. Ambos são calculados por
+        \texttt{uncertainty.py}.
+\end{itemize}
+
+O ganho frente ao baseline é $100\,(1 - \mathrm{RMSE}_{\text{PINN}} /
+\mathrm{RMSE}_{\text{OLS}})$ no mesmo bloco. No walk-forward reportam-se média e
+desvio entre folds, que é a unidade de generalização adotada. As implementações
+usam PyTorch \citep{paszke2019pytorch}, NumPy \citep{harris2020numpy}, pandas
+\citep{mckinney2010pandas} e matplotlib \citep{hunter2007matplotlib}.

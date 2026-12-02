@@ -1,0 +1,251 @@
+{
+  "seeds": [
+    42,
+    43,
+    44,
+    45,
+    46
+  ],
+  "metrics": {
+    "rmse_ensemble_mw": 3.3147994047072724,
+    "mae_ensemble_mw": 2.926577565419519,
+    "bias_ensemble_mw": -2.73854935168222,
+    "rmse_member_mean_mw": 3.349787446396415,
+    "rmse_member_std_mw": 0.606363343976254,
+    "mean_predictive_std_mw": 0.7726475553923186,
+    "coverage_90": 0.0740895772289661,
+    "mean_interval_width_mw": 1.7229565431603628,
+    "crps_mw": 2.5735837823189964,
+    "corr_abs_error_vs_std": 0.3914973991612093,
+    "n_members": 5.0,
+    "n_windows": 2389.0,
+    "baseline_rmse_mw": 6.00566184119396
+  },
+  "members": [
+    {
+      "seed": 42,
+      "rmse_mw": 3.446697473526001,
+      "val_rmse_mw": 2.3089358806610107,
+      "eta_c_at_median_bath": 0.4948776662349701,
+      "h_u_mj_per_t": 1997.1871337890625,
+      "eta_el": 0.9559729695320129,
+      "cp_mj_per_k": 1500.0,
+      "implied_pull_slope_gj_per_t": 4.035718865600997
+    },
+    {
+      "seed": 43,
+      "rmse_mw": 4.136657238006592,
+      "val_rmse_mw": 2.4403457641601562,
+      "eta_c_at_median_bath": 0.5235980153083801,
+      "h_u_mj_per_t": 1994.3604736328125,
+      "eta_el": 0.9735291600227356,
+      "cp_mj_per_k": 1500.0,
+      "implied_pull_slope_gj_per_t": 3.8089534630076987
+    },
+    {
+      "seed": 44,
+      "rmse_mw": 3.5715832710266113,
+      "val_rmse_mw": 2.3630380630493164,
+      "eta_c_at_median_bath": 0.5101901888847351,
+      "h_u_mj_per_t": 1994.8189697265625,
+      "eta_el": 0.8245243430137634,
+      "cp_mj_per_k": 1500.0,
+      "implied_pull_slope_gj_per_t": 3.909951647810387
+    },
+    {
+      "seed": 45,
+      "rmse_mw": 3.0985019207000732,
+      "val_rmse_mw": 2.6058006286621094,
+      "eta_c_at_median_bath": 0.5754395127296448,
+      "h_u_mj_per_t": 1961.9564208984375,
+      "eta_el": 0.9663243293762207,
+      "cp_mj_per_k": 1500.0,
+      "implied_pull_slope_gj_per_t": 3.409492010014633
+    },
+    {
+      "seed": 46,
+      "rmse_mw": 2.495497226715088,
+      "val_rmse_mw": 2.336412191390991,
+      "eta_c_at_median_bath": 0.5539740920066833,
+      "h_u_mj_per_t": 1988.6943359375,
+      "eta_el": 0.9756726026535034,
+      "cp_mj_per_k": 1500.0,
+      "implied_pull_slope_gj_per_t": 3.589868848800798
+    }
+  ],
+  "parameters": {
+    "eta_c_at_median_bath": {
+      "mean": 0.5316158950328826,
+      "std": 0.03276218542154339,
+      "min": 0.4948776662349701,
+      "max": 0.5754395127296448
+    },
+    "eta_c_intercept": {
+      "mean": 0.5329687595367432,
+      "std": 0.03274581057318069,
+      "min": 0.4963037371635437,
+      "max": 0.5767450928688049
+    },
+    "eta_c_slope_per_100k": {
+      "mean": -0.09469842314720153,
+      "std": 0.015623976846746254,
+      "min": -0.10750198364257812,
+      "max": -0.0691075325012207
+    },
+    "h_u_mj_per_t": {
+      "mean": 1987.403466796875,
+      "std": 14.563037592865944,
+      "min": 1961.9564208984375,
+      "max": 1997.1871337890625
+    },
+    "q0_mw": {
+      "mean": 10.363324546813965,
+      "std": 1.7761262958828867,
+      "min": 8.714937210083008,
+      "max": 13.12267017364502
+    },
+    "q0_trend_mw_per_year": {
+      "mean": 1.3294659972190856,
+      "std": 0.34272563125020106,
+      "min": 0.7430017590522766,
+      "max": 1.6011124849319458
+    },
+    "eta_el": {
+      "mean": 0.9392046809196473,
+      "std": 0.0645683938140179,
+      "min": 0.8245243430137634,
+      "max": 0.9756726026535034
+    },
+    "cp_mj_per_k": {
+      "mean": 1500.0,
+      "std": 0.0,
+      "min": 1500.0,
+      "max": 1500.0
+    },
+    "cp_identified": {
+      "mean": 0.0,
+      "std": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "implied_pull_slope_gj_per_t": {
+      "mean": 3.7507969670469032,
+      "std": 0.25113731883377377,
+      "min": 3.409492010014633,
+      "max": 4.035718865600997
+    },
+    "implied_slope_in_envelope": {
+      "mean": 0.6,
+      "std": 0.5477225575051662,
+      "min": 0.0,
+      "max": 1.0
+    },
+    "envelope_lo_gj_per_t": {
+      "mean": 3.6,
+      "std": 0.0,
+      "min": 3.6,
+      "max": 3.6
+    },
+    "envelope_hi_gj_per_t": {
+      "mean": 6.6,
+      "std": 0.0,
+      "min": 6.6,
+      "max": 6.6
+    }
+  },
+  "config": {
+    "data": {
+      "raw_path": "data/brutos/dataset.csv",
+      "start": "2022-11-01",
+      "end": "2024-02-21",
+      "lhv_bounds": [
+        7000.0,
+        10500.0
+      ],
+      "pull_bounds": [
+        200.0,
+        1500.0
+      ],
+      "min_q_ng_mw": 5.0,
+      "temp_bounds": [
+        200.0,
+        1750.0
+      ],
+      "interp_limit_hours": 2.0,
+      "temp_smooth_samples": 5,
+      "train_frac": 0.7,
+      "val_frac": 0.15,
+      "test_frac": 0.15,
+      "window_length": 48,
+      "window_stride": 1,
+      "regime_features": false
+    },
+    "model": {
+      "backbone": "tcn",
+      "tcn_channels": [
+        32,
+        32,
+        32
+      ],
+      "tcn_kernel_size": 3,
+      "gru_hidden": 48,
+      "gru_layers": 1,
+      "hidden_layers": [
+        32,
+        32
+      ],
+      "activation": "tanh",
+      "cp_mj_per_k": 1500.0,
+      "identify_cp": false,
+      "eta_el": 1.0,
+      "eta_c_init": 0.45,
+      "h_u_init": 2000.0,
+      "q0_init": 8.0,
+      "t_ref_c": 1150.0,
+      "dropout": 0.0
+    },
+    "loss": {
+      "lambda_physics": 2.0,
+      "lambda_bounds": 1.0,
+      "eta_c_bounds": [
+        0.3,
+        0.6
+      ],
+      "h_u_bounds": [
+        1500.0,
+        3000.0
+      ],
+      "eta_el_bounds": [
+        0.0,
+        1.0
+      ],
+      "cp_bounds": [
+        1200.0,
+        1800.0
+      ]
+    },
+    "train": {
+      "epochs": 150,
+      "batch_size": 512,
+      "learning_rate": 0.001,
+      "weight_decay": 1e-05,
+      "grad_clip": 5.0,
+      "physics_lr_multiplier": 50.0,
+      "seed": 46,
+      "lr_min_frac": 0.02,
+      "eval_every": 5,
+      "num_workers": 0,
+      "selection": "val_loss",
+      "selection_envelope_penalty_mw": 0.5
+    },
+    "tracking": {
+      "tracking_uri": "http://127.0.0.1:5000",
+      "experiment": "pinn_gray_box",
+      "run_name": "ensemble-v0.7.0",
+      "log_model": true,
+      "register_model": false,
+      "registered_model_name": "pinn_gray_box_furnace"
+    },
+    "output_dir": "artifacts/runs"
+  }
+}

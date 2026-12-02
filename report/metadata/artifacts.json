@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "report": "report/main.tex",
+  "generated_by": "report/scripts/make_report_figures.py",
+  "notes": [
+    "Figuras 2, 5, 6 e 7 são artefatos originais dos runs, copiados sem edição (por isso os rótulos dos eixos estão em inglês).",
+    "As Figuras 3 e 4 foram geradas a partir dos CSVs reais de walk-forward e ensemble; o script é preservado.",
+    "Nenhuma figura foi gerada para 'preencher' o documento: a Figura 1 é um diagrama TikZ nativo do LaTeX.",
+    "Tabelas estão escritas dentro das seções para evitar duplicação; este catálogo registra a origem dos números."
+  ],
+  "figures": [
+    {
+      "id": "fig:pipeline",
+      "type": "figure",
+      "kind": "diagram",
+      "file": "sections/methodology.tex (TikZ)",
+      "description": "Fluxo experimental: dados brutos, preparação, split, janelas, TCN, perda e avaliação.",
+      "experiment": "—",
+      "section": "Metodologia",
+      "source": "desenho nativo (TikZ), baseado em src/pinn_gray_box/"
+    },
+    {
+      "id": "fig:predicao",
+      "type": "figure",
+      "kind": "time series",
+      "file": "assets/figures/metrics/prediction_vs_measured_test_v070.png",
+      "description": "Potência de gás medida e prevista no período de teste.",
+      "experiment": "run 84d25957090e47aea8dda559f69b90e2",
+      "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/prediction_vs_measured_test.png",
+      "metrics": ["Q_NG medida", "Q_NG prevista"],
+      "section": "Resultados"
+    },
+    {
+      "id": "fig:walkforward",
+      "type": "figure",
+      "kind": "comparison",
+      "file": "assets/figures/comparisons/walkforward_rmse_bias.pdf",
+      "description": "RMSE da PINN contra o baseline OLS e viés por fold walk-forward.",
+      "experiment": "run 0016521a5de0449ea0c50bde8004606e",
+      "origin": "data/processed/walkforward_folds_v06_recipe.csv",
+      "metrics": ["test_rmse_mw", "test_baseline_rmse_mw", "test_bias_mw"],
+      "section": "Resultados"
+    },
+    {
+      "id": "fig:ensemble",
+      "type": "figure",
+      "kind": "uncertainty",
+      "file": "assets/figures/comparisons/ensemble_band_coverage.pdf",
+      "description": "Banda de 90% do ensemble em oito dias de teste e cobertura observada.",
+      "experiment": "run 9855337210f74f5f8a95357f922c5d49",
+      "origin": "data/processed/ensemble_predictions_v070.csv",
+      "metrics": ["q_ensemble_mean_mw", "q_lo90_mw", "q_hi90_mw", "inside_90"],
+      "section": "Resultados"
+    },
+    {
+      "id": "fig:paridade",
+      "type": "figure",
+      "kind": "scatter",
+      "file": "assets/figures/metrics/parity_test_v070.png",
+      "description": "Paridade medida vs. prevista no teste.",
+      "experiment": "run 84d25957090e47aea8dda559f69b90e2",
+      "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/parity_test.png",
+      "metrics": ["Q_NG medida", "Q_NG prevista"],
+      "section": "Apêndice"
+    },
+    {
+      "id": "fig:residuos",
+      "type": "figure",
+      "kind": "distribution",
+      "file": "assets/figures/metrics/residuals_test_v070.png",
+      "description": "Histograma e série temporal dos resíduos de teste.",
+      "experiment": "run 84d25957090e47aea8dda559f69b90e2",
+      "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/residuals_test.png",
+      "metrics": ["residual_mw"],
+      "section": "Apêndice"
+    },
+    {
+      "id": "fig:perdas",
+      "type": "figure",
+      "kind": "training curves",
+      "file": "assets/figures/experiments/loss_curves_v070.png",
+      "description": "Componentes da perda e convergência da validação.",
+      "experiment": "run 84d25957090e47aea8dda559f69b90e2",
+      "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/loss_curves.png",
+      "metrics": ["loss_data", "loss_physics", "loss_bounds", "val_loss_total", "rmse_mw"],
+      "section": "Apêndice"
+    }
+  ],
+  "tables": [
+    {"id": "tab:splits", "file": "sections/methodology.tex", "description": "Divisão cronológica e janelas", "source": "data/processados/pinn_v1_dataset.parquet"},
+    {"id": "tab:regime", "file": "sections/methodology.tex", "description": "Covariáveis por split e inclinação OLS de P_B", "source": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/run_summary.json; docs/relatorio_tecnico.md §3.3"},
+    {"id": "tab:config", "file": "sections/methodology.tex", "description": "Configuração final do run", "source": "configs/base.yaml"},
+    {"id": "tab:resultados", "file": "sections/results.tex", "description": "Métricas por split", "source": "data/summaries/run_summary_v070.json"},
+    {"id": "tab:parametros", "file": "sections/results.tex", "description": "Parâmetros identificados vs. v0.5.0", "source": "data/summaries/identified_parameters_v070.json"},
+    {"id": "tab:walkforward", "file": "sections/results.tex", "description": "Resultados por fold walk-forward", "source": "data/processed/walkforward_folds_v06_recipe.csv"},
+    {"id": "tab:protocolos", "file": "sections/results.tex", "description": "Comparação entre protocolos", "source": "data/summaries/walkforward_summary_v06_recipe.json; data/summaries/walkforward_summary_v07_candidate.json"},
+    {"id": "tab:ensemble", "file": "sections/results.tex", "description": "Métricas do ensemble", "source": "data/summaries/ensemble_summary_v070.json"},
+    {"id": "tab:ablacao", "file": "sections/results.tex", "description": "Ablação das mudanças de modelo da v0.7.0", "source": "runs f1f4eb8a, 21a0cce1, 15f1475e, f7f5048a, fa974a92 (run_summary.json)"},
+    {"id": "tab:residuo", "file": "sections/appendix.tex", "description": "Resíduo de teste por regime de boosting", "source": "docs/relatorio_tecnico.md §7.1 / test_predictions_v070.csv"},
+    {"id": "tab:grid", "file": "sections/appendix.tex", "description": "Rodadas 1 e 2 de hiperparâmetros", "source": "docs/treinamento_resultados.md §3"},
+    {"id": "tab:grid3", "file": "sections/appendix.tex", "description": "Rodada 3 (eta_el identificado)", "source": "docs/treinamento_resultados.md §3"},
+    {"id": "tab:membros", "file": "sections/appendix.tex", "description": "Membros do ensemble", "source": "data/summaries/ensemble_summary_v070.json"},
+    {"id": "tab:runs", "file": "sections/appendix.tex", "description": "Registro de runs citados", "source": "metadata/experiments.json"}
+  ],
+  "data_files": [
+    {"file": "data/summaries/run_summary_v070.json", "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/run_summary.json", "description": "Métricas do run final por split e parâmetros"},
+    {"file": "data/summaries/identified_parameters_v070.json", "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/identified_parameters.json", "description": "Parâmetros identificados"},
+    {"file": "data/summaries/walkforward_summary_v06_recipe.json", "origin": "artifacts/runs/walkforward/wf-v06_equiv/summary.json", "description": "Resumo walk-forward (controle)"},
+    {"file": "data/summaries/walkforward_summary_v07_candidate.json", "origin": "artifacts/runs/walkforward/walkforward-v0.7.0/summary.json", "description": "Resumo walk-forward (candidata)"},
+    {"file": "data/summaries/ensemble_summary_v070.json", "origin": "artifacts/runs/9855337210f74f5f8a95357f922c5d49/ensemble/ensemble_summary.json", "description": "Resumo do ensemble"},
+    {"file": "data/processed/walkforward_folds_v06_recipe.csv", "origin": "artifacts/runs/walkforward/wf-v06_equiv/folds.csv", "description": "Métricas por fold (controle)"},
+    {"file": "data/processed/walkforward_folds_v07_candidate.csv", "origin": "artifacts/runs/walkforward/walkforward-v0.7.0/folds.csv", "description": "Métricas por fold (candidata)"},
+    {"file": "data/processed/test_predictions_v070.csv", "origin": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation/test_predictions.csv", "description": "Previsões por janela no teste (2.389 linhas)"},
+    {"file": "data/processed/ensemble_predictions_v070.csv", "origin": "artifacts/runs/9855337210f74f5f8a95357f922c5d49/ensemble/test_ensemble.csv", "description": "Previsões do ensemble por janela e por semente"}
+  ]
+}

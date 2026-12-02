@@ -1,0 +1,199 @@
+\appendix
+\section{Material complementar}
+\label{sec:apendice}
+
+\subsection{Busca de hiperparâmetros (versões 0.5.0 e 0.6.0)}
+
+As duas primeiras rodadas tiveram 120 épocas e seleção por validação
+(Tabela~\ref{tab:grid}). A leitura que sobreviveu ao projeto é que janela maior
+vale mais que capacidade: dobrar o contexto de 12 para 24~h foi o único ajuste
+que melhorou validação e teste juntos, e o melhor teste entre os doze trials
+pertence a um trial com validação pior (\texttt{w48\_phys8}), sinal precoce de que
+o ranking por validação não transporta para o período de teste.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Rodadas 1 e 2 da busca de hiperparâmetros (120 épocas). Valores de
+  RMSE em MW; o vencedor por validação está em negrito.}
+  \label{tab:grid}
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}llrr@{}}
+    \toprule
+    Rodada & Trial & Val RMSE & Test RMSE \\
+    \midrule
+    1 & \texttt{tcn\_w48\_phys2}           & \textbf{2,315} & 3,662 \\
+    1 & \texttt{gru\_w24\_phys2}           & 2,450 & 3,050 \\
+    1 & \texttt{tcn\_w24\_phys2}           & 2,486 & 3,398 \\
+    1 & \texttt{tcn\_w24\_low\_lr}         & 2,498 & 4,175 \\
+    1 & \texttt{tcn\_w24\_data\_only} ($\lambda=0$) & 2,793 & 5,411 \\
+    1 & \texttt{tcn\_w24\_phys\_soft} ($\lambda=0{,}5$) & 2,823 & 5,486 \\
+    1 & \texttt{tcn\_w24\_phys\_strong} ($\lambda=8$) & 2,997 & 2,793 \\
+    \midrule
+    2 & \texttt{w48\_dropout}              & \textbf{2,329} & 3,785 \\
+    2 & \texttt{w48\_wide} (64 canais)     & 2,500 & 3,556 \\
+    2 & \texttt{w48\_lr5e4}                & 2,552 & 4,076 \\
+    2 & \texttt{w48\_phys4}                & 2,612 & 2,886 \\
+    2 & \texttt{w48\_phys8}                & 2,897 & 2,553 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+A terceira rodada (Tabela~\ref{tab:grid3}) testou $\eta_{el}$ identificado. O
+trial vencedor por validação é também o único que combina validação, viés e
+envelope: \texttt{etal\_l4} tem o melhor teste e o menor viés, mas a inclinação
+cai para 3,521~GJ/t, abaixo do piso do envelope --- escolhê-lo pelo teste seria
+escolher o modelo que piora a propriedade que o trabalho quer demonstrar.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Terceira rodada: $\eta_{el}$ identificado, 120 épocas. A inclinação é
+  $h_u/\eta_c$; o envelope é 3,6--6,6~GJ/t.}
+  \label{tab:grid3}
+  \small
+  \begin{tabular}{lrrrrrl}
+    \toprule
+    Trial & $\lambda$ & Val RMSE & Test RMSE & Viés (MW) & $\eta_{el}$ & Inclinação (GJ/t) \\
+    \midrule
+    \texttt{etal\_l2} & 2 & \textbf{2,309} & 3,447 & $-2{,}92$ & 0,956 & 4,036 (dentro) \\
+    \texttt{etal\_l4} & 4 & 2,638 & 2,974 & $-2{,}13$ & 0,932 & 3,521 (fora) \\
+    \texttt{etal\_l1} & 1 & 2,589 & 4,433 & $-4{,}02$ & 0,808 & 3,795 (dentro) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Anatomia do viés de teste}
+
+A Tabela~\ref{tab:residuo} decompõe o resíduo de teste por regime de
+\emph{boosting}. O sinal é concentrado: quase todo o viés vem das janelas com
+\emph{boosting} ligado, que são 93\% do período.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Resíduo médio no teste (medido $-$ previsto; positivo = subestimação),
+  2.389 janelas.}
+  \label{tab:residuo}
+  \small
+  \begin{tabular}{lrr}
+    \toprule
+    Recorte & Resíduo médio (MW) & $n$ \\
+    \midrule
+    \emph{Boosting} ligado        & $+3{,}08$ & 2.232 \\
+    \emph{Boosting} desligado     & $+0{,}56$ & 157 \\
+    $P_B = 0$                     & $+0{,}74$ & 133 \\
+    $0 < P_B \le 1$~MW            & $-0{,}13$ & 50 \\
+    $1 < P_B \le 3$~MW            & $+3{,}10$ & 2.200 \\
+    $P_B > 3$~MW                  & $+10{,}53$& 6 \\
+    \midrule
+    Dez/2023                      & $+1{,}95$ & --- \\
+    Jan/2024                      & $+2{,}28$ & --- \\
+    Fev/2024                      & $+3{,}97$ & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Membros do ensemble}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Membros do ensemble (150 épocas, receita final). ``Incl.'' é a
+  inclinação implícita $h_u/\eta_c$; dois dos cinco membros caem fora do envelope
+  3,6--6,6~GJ/t.}
+  \label{tab:membros}
+  \small
+  \begin{tabular}{rrrrrrr}
+    \toprule
+    Semente & Test RMSE & Val RMSE & $\eta_c$(1.150~°C) & $h_u$ (MJ/t) & $\eta_{el}$ & Incl.\ (GJ/t) \\
+    \midrule
+    42 & 3,447 & 2,309 & 0,495 & 1.997,2 & 0,956 & 4,036 \\
+    43 & 4,137 & 2,440 & 0,524 & 1.994,4 & 0,974 & 3,809 \\
+    44 & 3,572 & 2,363 & 0,510 & 1.994,8 & 0,825 & 3,910 \\
+    45 & 3,099 & 2,606 & 0,575 & 1.962,0 & 0,966 & 3,409 \\
+    46 & 2,495 & 2,336 & 0,554 & 1.988,7 & 0,976 & 3,590 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Reprodutibilidade e rastreabilidade}
+
+A Tabela~\ref{tab:runs} lista os runs citados no relatório, todos no experimento
+\texttt{pinn\_gray\_box}. Os artefatos de cada run (configuração, métricas por
+época e por split, figuras, \texttt{test\_predictions.csv},
+\texttt{identified\_parameters.json} e \emph{checkpoint}) ficam no MLflow; os
+dados são versionados por DVC. A reprodução é feita com:
+
+\begin{verbatim}
+make setup                       # uv sync + dvc pull
+make train                       # run final (150 epocas, semente 42)
+make walkforward                 # 4 folds purgados
+make ensemble                    # 5 sementes
+make tests                       # suite de 73 testes
+python report/scripts/make_report_figures.py   # figuras deste relatorio
+\end{verbatim}
+
+\begin{table}[htbp]
+  \centering
+  \caption{Runs citados e papéis. RMSE de teste em MW (média entre folds quando
+  aplicável); ``---'' indica run sem avaliação de teste.}
+  \label{tab:runs}
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}lp{8.2cm}r@{}}
+    \toprule
+    Run & Papel & Test RMSE \\
+    \midrule
+    \texttt{84d25957\ldots} & run final v0.7.0 (receita publicada) & 3,447 \\
+    \texttt{c1067fcb\ldots} & run final v0.6.0 (histórico, reproduzido) & 3,447 \\
+    \texttt{69a712be\ldots} & run final v0.5.0 (histórico) & 3,662 \\
+    \texttt{12e15b39\ldots} & ablação v0.7 (pai, 5 trials) & --- \\
+    \texttt{f1f4eb8a\ldots} & ablação \texttt{v06\_equiv} (controle) & 3,447 \\
+    \texttt{21a0cce1\ldots} & ablação \texttt{regime} (rejeitado) & 3,672 \\
+    \texttt{15f1475e\ldots} & ablação \texttt{regime\_cp} (rejeitado) & 3,672 \\
+    \texttt{f7f5048a\ldots} & ablação \texttt{multiobjective} (inerte) & 3,447 \\
+    \texttt{fa974a92\ldots} & ablação \texttt{full} (rejeitado) & 3,672 \\
+    \texttt{0016521a\ldots} & walk-forward, receita v0.6.0 (4 folds) & 3,150 $\pm$ 1,407 \\
+    \texttt{6694beba\ldots} & walk-forward, candidata v0.7.0 (4 folds) & 3,693 $\pm$ 0,955 \\
+    \texttt{98553372\ldots} & ensemble de 5 sementes (cobertura 7,4\%) & 3,315 \\
+    \texttt{faf75f02\ldots} & suíte de testes (73/73) & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Os números deste apêndice podem ser conferidos em
+\texttt{report/data/summaries/} e \texttt{report/data/processed/}. Os
+identificadores completos e o mapeamento de cada figura e tabela para o arquivo
+de origem estão em \texttt{report/metadata/} (\texttt{experiments.json} e
+\texttt{artifacts.json}).
+
+\subsection{Figuras complementares}
+
+A Figura~\ref{fig:paridade} mostra a paridade entre potência medida e prevista no
+teste; a Figura~\ref{fig:residuos}, a distribuição e a série temporal dos
+resíduos (medido $-$ previsto); a Figura~\ref{fig:perdas}, as curvas de treino do
+run final.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.55\linewidth]{assets/figures/metrics/parity_test_v070.png}
+  \caption{Paridade entre potência medida e prevista no teste. A nuvem desloca-se
+  abaixo da diagonal 1:1, forma visual do viés negativo.}
+  \label{fig:paridade}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{assets/figures/metrics/residuals_test_v070.png}
+  \caption{Distribuição dos resíduos (medido $-$ previsto) e série dos resíduos ao
+  longo do teste. A média deslocada e a tendência crescente são o viés de regime.}
+  \label{fig:residuos}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\linewidth]{assets/figures/experiments/loss_curves_v070.png}
+  \caption{Curvas do run final: componentes da perda em escala logarítmica (à
+  esquerda) e convergência da perda de validação com o RMSE de validação (à
+  direita). O mínimo de validação ocorre cedo, o que torna a seleção de
+  \emph{checkpoint} sensível.}
+  \label{fig:perdas}
+\end{figure}

@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "project": "pinn_gray_box",
+  "code_version": "0.7.0",
+  "tracking": {
+    "tool": "MLflow",
+    "experiment": "pinn_gray_box",
+    "uri_at_run_time": "http://127.0.0.1:5000",
+    "artifact_root_local": "artifacts/runs",
+    "note": "As métricas por run também estão nos run_summary.json locais; o servidor MLflow não está disponível fora do ambiente de execução."
+  },
+  "dataset": {
+    "raw": "data/brutos/dataset.csv",
+    "raw_rows": 121435,
+    "raw_columns": 90,
+    "processed": "data/processados/pinn_v1_dataset.parquet",
+    "processed_samples": 16275,
+    "period": "2022-11 a 2024-02",
+    "sampling": "30 min",
+    "splits": {
+      "train": {"rows": 11392, "windows": 11345},
+      "val": {"rows": 2435, "windows": 2388},
+      "test": {"rows": 2436, "windows": 2389}
+    },
+    "embargo_samples": 6
+  },
+  "experiments": [
+    {
+      "id": "84d25957090e47aea8dda559f69b90e2",
+      "role": "run final v0.7.0 (receita publicada)",
+      "command": "make train",
+      "config": "configs/base.yaml",
+      "seed": 42,
+      "epochs": 150,
+      "metrics": {
+        "val_rmse_mw": 2.308936,
+        "test_rmse_mw": 3.446697,
+        "test_bias_mw": -2.91843,
+        "test_r2_mw": -1.884074,
+        "test_mape_pct": 5.619295,
+        "test_physics_rmse_mw": 1.905397,
+        "test_baseline_rmse_mw": 6.005662,
+        "test_rmse_improvement_vs_baseline_pct": 42.609198,
+        "implied_pull_slope_gj_per_t": 4.035719,
+        "eta_el": 0.955973,
+        "eta_c_at_median_bath": 0.494878,
+        "h_u_mj_per_t": 1997.187134,
+        "q0_mw": 8.714937,
+        "n_parameters": 9063
+      },
+      "artifacts_local": "artifacts/runs/84d25957090e47aea8dda559f69b90e2/evaluation"
+    },
+    {
+      "id": "c1067fcb3e97455688b88a579a1faae2",
+      "role": "run final v0.6.0 (histórico, reproduzido pelo run 84d25957)",
+      "config": "configs/base.yaml (v0.6.0)",
+      "metrics": {
+        "val_rmse_mw": 2.309,
+        "test_rmse_mw": 3.447,
+        "test_bias_mw": -2.918
+      }
+    },
+    {
+      "id": "69a712be700642259ecfa84fc54394ef",
+      "role": "run final v0.5.0 (histórico)",
+      "metrics": {"val_rmse_mw": 2.315, "test_rmse_mw": 3.662, "test_bias_mw": -3.153}
+    },
+    {
+      "id": "12e15b3972684258b3a1e7171da6f822",
+      "role": "pai da ablação v0.7 (5 trials)",
+      "config": "configs/grid_v07.yaml",
+      "epochs": 120
+    },
+    {
+      "id": "f1f4eb8ab136405795b6003eb901af62",
+      "role": "ablação: controle v06_equiv",
+      "metrics": {"val_rmse_mw": 2.309, "test_rmse_mw": 3.447, "test_bias_mw": -2.918, "implied_pull_slope_gj_per_t": 4.036}
+    },
+    {
+      "id": "21a0cce1f6f648d3bfa81116c79a51c5",
+      "role": "ablação: descritores de regime (rejeitado)",
+      "metrics": {"val_rmse_mw": 2.502, "test_rmse_mw": 3.672, "test_bias_mw": -3.177, "implied_pull_slope_gj_per_t": 4.064}
+    },
+    {
+      "id": "15f1475e4ac24a2e826cf14dd510fa82",
+      "role": "ablação: regime + Cp identificado (rejeitado)",
+      "metrics": {"val_rmse_mw": 2.502, "test_rmse_mw": 3.672, "test_bias_mw": -3.178, "cp_mj_per_k": 1497.001}
+    },
+    {
+      "id": "f7f5048adb9a43a49babd602dc8c5e6d",
+      "role": "ablação: seleção multiobjetivo (inerte)",
+      "metrics": {"val_rmse_mw": 2.309, "test_rmse_mw": 3.447, "test_bias_mw": -2.918}
+    },
+    {
+      "id": "fa974a92522e47178f2681b8b0268e55",
+      "role": "ablação: todas as opções (rejeitado)",
+      "metrics": {"val_rmse_mw": 2.502, "test_rmse_mw": 3.672, "test_bias_mw": -3.178}
+    },
+    {
+      "id": "0016521a5de0449ea0c50bde8004606e",
+      "role": "walk-forward da receita v0.6.0 (controle, 4 folds)",
+      "command": "make walkforward",
+      "metrics": {
+        "test_rmse_mw_mean": 3.149524,
+        "test_rmse_mw_std": 1.406508,
+        "test_bias_mw_mean": -0.790082,
+        "test_bias_mw_std": 2.892662,
+        "test_rmse_improvement_vs_baseline_pct_mean": 24.267883,
+        "implied_pull_slope_gj_per_t_mean": 3.913641,
+        "eta_el_mean": 0.842761
+      },
+      "artifacts_local": "artifacts/runs/walkforward/wf-v06_equiv"
+    },
+    {
+      "id": "6694bebabfb347fa8c9e45d60a00c8c1",
+      "role": "walk-forward da candidata v0.7.0 (4 folds)",
+      "metrics": {
+        "test_rmse_mw_mean": 3.692825,
+        "test_rmse_mw_std": 0.955252,
+        "test_bias_mw_mean": -1.635813,
+        "test_bias_mw_std": 3.101403,
+        "test_rmse_improvement_vs_baseline_pct_mean": 10.465504,
+        "implied_pull_slope_gj_per_t_mean": 4.189441,
+        "eta_el_mean": 0.971632,
+        "cp_mj_per_k_mean": 1495.809
+      },
+      "artifacts_local": "artifacts/runs/walkforward/walkforward-v0.7.0"
+    },
+    {
+      "id": "9855337210f74f5f8a95357f922c5d49",
+      "role": "ensemble de 5 sementes (42-46)",
+      "command": "make ensemble",
+      "metrics": {
+        "rmse_ensemble_mw": 3.314799,
+        "rmse_member_mean_mw": 3.349787,
+        "rmse_member_std_mw": 0.606363,
+        "mean_predictive_std_mw": 0.772648,
+        "coverage_90": 0.07409,
+        "mean_interval_width_mw": 1.722957,
+        "crps_mw": 2.573584,
+        "corr_abs_error_vs_std": 0.391497
+      },
+      "artifacts_local": "artifacts/runs/9855337210f74f5f8a95357f922c5d49/ensemble"
+    },
+    {
+      "id": "faf75f02767f45418caed1dbecf9d308",
+      "role": "suíte de testes v0.7.0",
+      "command": "make tests",
+      "metrics": {"tests_passed": 73, "tests_failed": 0, "duration_s": 3.7}
+    }
+  ],
+  "hyperparameter_grids": [
+    {"file": "configs/grid.yaml", "round": 1, "epochs": 120, "trials": 7},
+    {"file": "configs/grid_refine.yaml", "round": 2, "epochs": 120, "trials": 5},
+    {"file": "configs/grid_bias.yaml", "round": 3, "epochs": 120, "trials": 3},
+    {"file": "configs/grid_v07.yaml", "round": "ablação v0.7", "epochs": 120, "trials": 5}
+  ]
+}

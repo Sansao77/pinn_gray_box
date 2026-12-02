@@ -1,0 +1,15 @@
+{
+  "eta_c_at_median_bath": 0.4948776662349701,
+  "eta_c_intercept": 0.4963037371635437,
+  "eta_c_slope_per_100k": -0.09982381016016006,
+  "h_u_mj_per_t": 1997.1871337890625,
+  "q0_mw": 8.714937210083008,
+  "q0_trend_mw_per_year": 1.4218236207962036,
+  "eta_el": 0.9559729695320129,
+  "cp_mj_per_k": 1500.0,
+  "cp_identified": 0.0,
+  "implied_pull_slope_gj_per_t": 4.035718865600997,
+  "implied_slope_in_envelope": 1.0,
+  "envelope_lo_gj_per_t": 3.6,
+  "envelope_hi_gj_per_t": 6.6
+}

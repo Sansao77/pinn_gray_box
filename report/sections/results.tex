@@ -1,0 +1,242 @@
+\section{Resultados}
+\label{sec:resultados}
+
+\subsection{Desempenho no split fixo}
+
+A Tabela~\ref{tab:resultados} apresenta o run final (\texttt{84d25957}, versão
+0.7.0), que reproduz numericamente a receita da versão 0.6.0. O teste, nunca
+usado em seleção, tem RMSE de 3,447~MW contra 6,006~MW do baseline OLS, uma
+redução de \textbf{42,6\%}; o MAE é 3,063~MW e o MAPE, 5,62\%.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Desempenho do run final por split (MW, exceto MAPE e $R^2$). Viés
+  definido como previsto $-$ medido; ``resíduo físico'' é o RMSE do balanço de
+  energia.}
+  \label{tab:resultados}
+  \small
+  \begin{tabular}{lrrrrrrr}
+    \toprule
+    Split & RMSE & MAE & Viés & MAPE & $R^2$ & OLS RMSE & Res. físico \\
+    \midrule
+    Treino    & 1,959 & 1,321 & $-0{,}092$ & 2,85\%  & 0,741  & 2,603 & 1,721 \\
+    Validação & 2,309 & 1,694 & $-0{,}216$ & 3,49\%  & 0,364  & 3,626 & 1,720 \\
+    Teste     & 3,447 & 3,063 & $-2{,}918$ & 5,62\%  & $-1{,}884$ & 6,006 & 1,905 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+O $R^2$ negativo no teste mostra que a PINN ainda é pior que prever a média do
+próprio período de teste: o nível médio do consumo mudou, e o modelo não tem
+informação para acompanhá-lo. O baseline erra na mesma direção e com o dobro da
+magnitude (viés de $-5{,}57$~MW). A Figura~\ref{fig:predicao} mostra o
+alinhamento temporal e evidencia que o erro é de nível, não de dinâmica: os
+movimentos de curto prazo são capturados, o patamar é que fica abaixo do medido.
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{assets/figures/metrics/prediction_vs_measured_test_v070.png}
+  \caption{Potência de gás medida e prevista pela PINN no período de teste
+  (dez/2023 a fev/2024, 2.389 janelas). O desvio sistemático de nível é o viés
+  de regime discutido na Seção~\ref{sec:vies}.}
+  \label{fig:predicao}
+\end{figure}
+
+\subsection{Parâmetros físicos identificados}
+
+A Tabela~\ref{tab:parametros} reúne os parâmetros identificados. O resultado
+central não é o RMSE: é que a inclinação implícita de \emph{pull}
+($h_u/\eta_c$) emerge em \textbf{4,036~GJ/t}, dentro do envelope de 3,6--6,6~GJ/t,
+sem nenhum ajuste manual --- enquanto o baseline linear entrega 1,423~GJ/t, menos
+da metade do piso. A física explícita está restringindo o espaço de hipóteses de
+forma útil.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Parâmetros identificados no run final e comparação com a versão 0.5.0.
+  A estabilidade entre versões indica que a identificação de $\eta_{el}$ não
+  perturbou os demais parâmetros.}
+  \label{tab:parametros}
+  \small
+  \begin{tabular}{lrrl}
+    \toprule
+    Parâmetro & v0.5.0 & v0.7.0 & Interpretação \\
+    \midrule
+    $\eta_c$ a 1.150~°C      & 0,495 & 0,495 & eficiência de combustão \\
+    $d\eta_c/dT$ (por 100~K)& $-0{,}097$ & $-0{,}100$ & perda com a temperatura do banho \\
+    $h_u$ (MJ/t)             & 1.997 & 1.997 & entalpia útil por tonelada \\
+    $Q_0$ inicial (MW)       & 8,76  & 8,71  & perdas estruturais no início da série \\
+    Deriva de $Q_0$ (MW/ano) & $+1{,}409$ & $+1{,}422$ & desgaste/fuligem \\
+    $\eta_{el}$              & 1,0 (fixo) & \textbf{0,956} & fração do \emph{boosting} no banho \\
+    Inclinação $h_u/\eta_c$ (GJ/t) & 4,034 & \textbf{4,036} & dentro do envelope \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Validação walk-forward}
+\label{sec:walkforward}
+
+O walk-forward de quatro folds (Tabela~\ref{tab:walkforward}) muda a leitura do
+resultado. O RMSE de generalização é \textbf{$3{,}150 \pm 1{,}407$~MW} e o viés
+médio é \textbf{$-0{,}790 \pm 2{,}893$~MW}: o $-2{,}918$~MW do split fixo é uma
+\emph{draw} de uma distribuição centrada perto de zero, não uma propriedade
+estável do modelo. O ganho sobre o baseline é positivo na média (24,3\%), mas
+varia de $-37,1\%$ a $+57,9\%$ --- em dois dos quatro folds o OLS ganha. Já a
+inclinação implícita permanece no envelope em todos os folds
+($3{,}914 \pm 0{,}191$~GJ/t), o que a torna a propriedade mais robusta do
+trabalho.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Walk-forward purgado da receita publicada (4 folds, 150 épocas,
+  origem expansiva, purga de 3~h). ``Boost.\ tr/te'' é a fração de tempo com
+  \emph{boosting} ligado no treino e no teste do fold. O RMSE de validação por
+  fold é 3,573 / 3,143 / 3,375 / 2,275~MW (média $3{,}091 \pm 0{,}572$).
+  Valores em MW, exceto Incl.\ (GJ/t).}
+  \label{tab:walkforward}
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{lrrrrrrr}
+    \toprule
+    Fold & Treino & Boost.\ tr/te & Teste & Viés & Ganho & Incl. & $\eta_{el}$ \\
+    \midrule
+    0 & 8.131  & 10/96\%  & 3,582 & $+2{,}563$ & $+20{,}2\%$ & 4,147 & 0,628 \\
+    1 & 10.165 & 24/84\%  & 4,890 & $-3{,}975$ & $-37{,}1\%$ & 3,684 & 0,851 \\
+    2 & 12.199 & 29/96\%  & 1,639 & $+0{,}487$ & $+56{,}0\%$ & 3,874 & 0,945 \\
+    3 & 14.233 & 39/100\% & 2,487 & $-2{,}235$ & $+57{,}9\%$ & 3,949 & 0,947 \\
+    \midrule
+    Média & --- & --- & 3,150 $\pm$ 1,407
+          & $-0{,}790 \pm 2{,}893$ & $+24{,}3\%$
+          & 3,914 $\pm$ 0,191 & 0,843 $\pm$ 0,150 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{assets/figures/comparisons/walkforward_rmse_bias.pdf}
+  \caption{(a) RMSE da PINN e do baseline OLS em cada bloco de teste do
+  walk-forward; (b) viés por fold, com o sinal alternando. A instabilidade do
+  ganho e do viés é a mensagem central do protocolo: um número único de ganho
+  não se sustenta como expectativa operacional.}
+  \label{fig:walkforward}
+\end{figure}
+
+A Tabela~\ref{tab:protocolos} compara os três protocolos. O RMSE walk-forward é
+pior que o do split fixo, como esperado: o modelo é sempre avaliado no futuro,
+sem reaproveitar o período de teste, e os primeiros folds têm treino pequeno.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Protocolos de avaliação da mesma receita. O walk-forward reporta
+  média $\pm$ desvio entre folds; o intervalo do ganho indica a variabilidade
+  trimestral.}
+  \label{tab:protocolos}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Protocolo & RMSE (MW) & Viés (MW) & Ganho vs.\ OLS & Incl.\ (GJ/t) \\
+    \midrule
+    Split fixo           & 3,447 & $-2{,}918$ & 42,6\% & 4,036 \\
+    WF, receita v0.6.0   & 3,150 $\pm$ 1,407 & $-0{,}790 \pm 2{,}893$ & 24,3\% & 3,914 $\pm$ 0,191 \\
+    WF, candidata v0.7.0 & 3,693 $\pm$ 0,955 & $-1{,}636 \pm 3{,}101$ & 10,5\% & 4,189 $\pm$ 0,298 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+A candidata da versão 0.7.0 (descritores de regime + $\cp$ identificado +
+seleção multiobjetivo) é pior que o controle em todas as métricas agregadas
+($-15\%$ de RMSE, viés duas vezes maior, ganho menos da metade). É por isso que a
+configuração publicada continua sendo a receita da versão 0.6.0.
+
+\subsection{Ensemble de sementes e incerteza}
+
+O ensemble de cinco sementes (Tabela~\ref{tab:ensemble}) melhora a predição
+pontual --- 3,315~MW contra 3,350~MW do membro médio --- porque a média cancela
+parte da variância de inicialização. Mas a cobertura do intervalo central de 90\%
+é de apenas \textbf{7,4\%}: o desvio entre sementes (0,773~MW) é muito menor que
+o erro real (3,3~MW). O erro dominante é de regime, não de inicialização, e o
+ensemble \emph{não} deve ser apresentado como intervalo de confiança
+(Figura~\ref{fig:ensemble}).
+
+\begin{table}[htbp]
+  \centering
+  \caption{Métricas do ensemble de cinco sementes (42--46) no split de teste.}
+  \label{tab:ensemble}
+  \small
+  \begin{tabular}{lr}
+    \toprule
+    Métrica & Valor \\
+    \midrule
+    RMSE do ensemble (média dos membros) & \textbf{3,315}~MW \\
+    RMSE médio dos membros               & 3,350 $\pm$ 0,606~MW \\
+    Viés do ensemble                    & $-2{,}739$~MW \\
+    Desvio preditivo médio               & 0,773~MW \\
+    Largura média do intervalo de 90\%   & 1,723~MW \\
+    Cobertura do intervalo de 90\%       & \textbf{7,4\%} \\
+    CRPS                                 & 2,574~MW \\
+    Correlação $|$erro$|$ $\times$ desvio& 0,39 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{assets/figures/comparisons/ensemble_band_coverage.pdf}
+  \caption{(a) Média do ensemble e banda de 90\% nos primeiros oito dias do
+  teste; (b) cobertura observada contra a nominal. A banda é estreita demais
+  porque mede apenas a discordância entre sementes, não a mudança de regime.}
+  \label{fig:ensemble}
+\end{figure}
+
+\subsection{Mudanças de modelo da versão 0.7.0}
+
+A Tabela~\ref{tab:ablacao} isola o efeito de cada opção nova, com um controle que
+reproduz a versão 0.6.0 bit a bit nas métricas. Nenhuma das três se pagou:
+descritores de regime pioram validação e teste (+0,19 e +0,23~MW), $\cp$
+identificado move apenas 3~MJ/K (0,2\% do prior) sem alterar qualquer métrica ---
+o termo de acumulação é pequeno e confundível com $Q_0$ --- e a seleção
+multiobjetivo é inerte porque todos os checkpoints já estão dentro do envelope.
+As opções ficam implementadas e testadas, mas desligadas na configuração final.
+
+\begin{table}[htbp]
+  \centering
+  \caption{Ablação da versão 0.7.0 (5 trials, 120 épocas, semente 42). O trial
+  \texttt{v06\_equiv} valida o controle: com as opções desligadas, os números são
+  idênticos aos da versão publicada. Valores em MW, exceto Incl.\ (GJ/t) e
+  $\cp$ (MJ/K).}
+  \label{tab:ablacao}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lccccccccc}
+    \toprule
+    Trial & Regime & $\cp$ id. & Seleção & Val & Teste & Viés & Incl. & $\eta_{el}$ & $\cp$ \\
+    \midrule
+    \texttt{v06\_equiv}   & não & não & val\_loss     & 2,309 & 3,447 & $-2{,}918$ & 4,036 & 0,952 & 1500,0 \\
+    \texttt{regime}       & sim & não & val\_loss     & 2,502 & 3,672 & $-3{,}177$ & 4,064 & 0,952 & 1500,0 \\
+    \texttt{regime\_cp}   & sim & sim & val\_loss     & 2,502 & 3,672 & $-3{,}178$ & 4,064 & 0,952 & 1497,0 \\
+    \texttt{multiobjective}& não & não & multiobjetivo & 2,309 & 3,447 & $-2{,}918$ & 4,036 & 0,952 & 1500,0 \\
+    \texttt{full}         & sim & sim & multiobjetivo & 2,502 & 3,672 & $-3{,}178$ & 4,063 & 0,952 & 1497,0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Diagnóstico: por que o viés não fecha}
+\label{sec:vies}
+
+O viés de $-2{,}918$~MW no teste não é um coeficiente mal identificado. A
+inclinação empírica $Q_{NG} \sim P_B$ é $-1{,}64$~MW/MW no treino e $-3{,}28$~MW/MW
+na validação --- mais \emph{boosting}, menos gás, como esperado --- e
+$+0{,}96$~MW/MW no teste. Nenhum valor de $\eta_{el}$ corrige isso: seria
+necessário $\eta_{el} < 0$, fora de qualquer limite físico. O agravante é que
+$P_B$ no teste é quase constante (p50 = 1,80, p90 = 1,81~MW), enquanto no treino é
+bimodal em 0/3~MW: o modelo aprendeu a resposta a ``\emph{boosting} ligado a
+3~MW'' e a extrapola para um regime em que o forno puxa mais e queima mais.
+
+O resíduo de teste por recorte confirma o mecanismo (Apêndice,
+Tabela~\ref{tab:residuo}): $+3{,}08$~MW com \emph{boosting} ligado contra
+$+0{,}56$~MW desligado, e viés crescente ao longo dos meses (+1,95 em dez/2023,
++3,97~MW em fev/2024). Como o desvio de nível do teste não está representado em
+treino nem em validação, qualquer correção aprendida seria aprendida do teste ---
+vazamento. O tratamento correto é de protocolo (walk-forward) e de calibração de
+incerteza, não de ajuste no modelo.
