@@ -1,9 +1,16 @@
-# Treinamento e resultados — v0.6.0
+# Treinamento e resultados — v0.7.0
 
-Este documento cobre a versão **0.6.0** da PINN gray-box: o que mudou em relação
-às versões 0.1.0 e 0.5.0, como o treino está configurado, as três rodadas de busca
-de hiperparâmetros, os números do run final, o diagnóstico do viés de regime, a
-suíte de testes e o que ficou em aberto.
+Este documento cobre as versões **0.6.0 e 0.7.0** da PINN gray-box: o que mudou
+em relação a 0.1.0/0.5.0, como o treino está configurado, as rodadas de busca de
+hiperparâmetros, os números do run final, o diagnóstico do viés de regime, o
+protocolo walk-forward e o ensemble de sementes introduzidos na v0.7.0, a suíte
+de testes e o que ficou em aberto.
+
+A v0.7.0 é um marco de **protocolo**, não de arquitetura: as três mudanças de
+modelo testadas (covariável de regime, `C_p` identificado, seleção multiobjetivo)
+foram medidas e **não** melhoraram o resultado, e por isso ficaram desligadas na
+configuração final. O que ficou foi a validação walk-forward, o ensemble e o
+diagnóstico — ver §9.
 
 Para a visão completa (contexto industrial, formulação, MLOps, limitações e
 revisão de citações), ver [`relatorio_tecnico.md`](relatorio_tecnico.md). Para a
@@ -22,9 +29,20 @@ Runs no experimento `pinn_gray_box` (MLflow em `http://127.0.0.1:5000`):
 | `72e981d6237e43de87d7e50c200b5d6e` | trial `etal_l1` (λ=1) | `version=v0.5.0` |
 | `57a841912d2b40a499a9fbf79bcb35ec` | trial `etal_l2` (λ=2) | `version=v0.5.0` |
 | `f0df7613b7fa478b8652327a66e4f02d` | trial `etal_l4` (λ=4) | `version=v0.5.0` |
-| **`c1067fcb3e97455688b88a579a1faae2`** | **run final v0.6.0** | `stage=train`, `version=v0.6.0` |
+| **`c1067fcb3e97455688b88a579a1faae2`** | run final v0.6.0 (histórico) | `stage=train`, `version=v0.6.0` |
 | `d7f600f9aae44ea49c789073143cda1e` | recarga do run v0.6.0 | `stage=test`, `version=v0.6.0` |
 | `6715c356ffe84de0be13ca64a827b65c` | suíte na v0.6.0 | `stage=tests` |
+| `12e15b3972684258b3a1e7171da6f822` | ablação v0.7 (pai, 5 trials) | `stage=tuning` |
+| `f1f4eb8ab136405795b6003eb901af62` | ablação `v06_equiv` (controle) | `trial=v06_equiv` |
+| `21a0cce1f6f648d3bfa81116c79a51c5` | ablação `regime` | `trial=regime` |
+| `15f1475e4ac24a2e826cf14dd510fa82` | ablação `regime_cp` | `trial=regime_cp` |
+| `f7f5048adb9a43a49babd602dc8c5e6d` | ablação `multiobjective` | `trial=multiobjective` |
+| `fa974a92522e47178f2681b8b0268e55` | ablação `full` | `trial=full` |
+| `0016521a5de0449ea0c50bde8004606e` | walk-forward v0.7 (4 folds) | `stage=walkforward` |
+| `6694bebabfb347fa8c9e45d60a00c8c1` | walk-forward da receita v0.6 (controle) | `stage=walkforward` |
+| **`84d25957090e47aea8dda559f69b90e2`** | **run final v0.7.0** | `stage=train`, `version=v0.7.0` |
+| `9855337210f74f5f8a95357f922c5d49` | ensemble de 5 sementes | `stage=ensemble`, `version=v0.7.0` |
+| `faf75f02767f45418caed1dbecf9d308` | suíte na v0.7.0 (73 testes) | `stage=tests` |
 
 ---
 
@@ -64,15 +82,20 @@ a mesma config partem dos mesmos pesos.
 
 ---
 
-## 2. Configuração final (run `c1067fcb`)
+## 2. Configuração final (run `84d25957`)
 
 ```yaml
 data:   window_length 48 (stride 1)   # 24 h de contexto
-model:  backbone tcn, canais [32,32,32], kernel 3, C_p 1500 MJ/K, η_el init 1.0
+        regime_features false      # testado e rejeitado na v0.7 (§9.3)
+model:  backbone tcn, canais [32,32,32], kernel 3, C_p 1500 MJ/K (fixo)
+        identify_cp false           # testado e rejeitado na v0.7 (§9.3)
+        η_el init 1.0 (identificado)
 loss:   λ_physics 2.0, λ_bounds 1.0,
-        η_c ∈ [0,30; 0,60], h_u ∈ [1500; 3000] MJ/t, η_el ∈ [0; 1]
+        η_c ∈ [0,30; 0,60], h_u ∈ [1500; 3000] MJ/t, η_el ∈ [0; 1],
+        C_p ∈ [1200; 1800] (só usado se identify_cp)
 train:  150 épocas, AdamW lr 1e-3 (cosine até 2%), weight_decay 1e-5,
         grad_clip 5, batch 512, physics_lr_multiplier 50, seed 42
+        selection val_loss          # multiobjective disponível (§9.3)
 ```
 
 O fator `physics_lr_multiplier = 50` existe porque `η_c`, `Q_0`, `h_u` e `η_el`
@@ -80,8 +103,11 @@ recebem gradiente de um único resíduo escalar, enquanto a rede recebe gradient
 de milhares de janelas; sem o multiplicador os parâmetros físicos praticamente
 não saem da inicialização dentro de 150 épocas.
 
-O checkpoint é escolhido por `loss_total` de **validação**; o teste é avaliado
-uma única vez, no fim, e nunca participa da seleção.
+O checkpoint é escolhido por `loss_total` de **validação** (modo `val_loss`); a
+v0.7.0 oferece também `selection: multiobjective`, que soma 0,5 MW de penalidade a
+checkpoints com inclinação fora do envelope — desligado na config final porque é
+inerte nesta série (§9.3). O teste é avaliado uma única vez, no fim, e nunca
+participa da seleção.
 
 ### Dados e janelas
 
@@ -113,7 +139,9 @@ de 3 h (6 amostras) entre blocos continua valendo.
 
 ## 3. Busca de hiperparâmetros
 
-Três rodadas, todas de 120 épocas, seleção sempre por validação.
+Três rodadas, todas de 120 épocas, seleção sempre por validação. A ablação da
+v0.7.0 (5 trials) não é busca de hiperparâmetro: ela isola o efeito de cada
+mudança de modelo e está em §9.3.
 
 **1ª rodada — `configs/grid.yaml`** (vencedor: `tcn_w48_phys2`)
 
@@ -170,8 +198,11 @@ Leituras:
 
 ## 4. Run final
 
-Run `c1067fcb3e97455688b88a579a1faae2`, config em
-`artifacts/runs/tuning/best_config.yaml`, artefatos em `evaluation/` do run.
+Run `c1067fcb3e97455688b88a579a1faae2` (v0.6.0), **reproduzido na v0.7.0** como
+`84d25957090e47aea8dda559f69b90e2` com a mesma config e o mesmo seed: os números
+abaixo são idênticos até a terceira casa, o que confirma que as mudanças de
+código da v0.7.0 não alteraram a receita validada. Artefatos em `evaluation/` do
+run.
 
 | Split | PINN RMSE | MAE | Viés | MAPE | R² | Baseline OLS RMSE | Resíduo físico |
 |---|---|---|---|---|---|---|---|
@@ -207,14 +238,17 @@ resto do modelo.
 
 ### Recarga do run
 
-`make test RUN_ID=c1067fcb3e97455688b88a579a1faae2` recarrega o pickle do MLflow,
-remonta as janelas e reavalia o teste: **3,436 MW** contra 3,447 MW do treino
-(0,3 % de diferença, ruído de ponto flutuante/ordem de redução). O run de teste
-é `d7f600f9aae44ea49c789073143cda1e`.
+A recarga do checkpoint final (`84d25957…`) foi feita pelo `model.pt` local:
+carregar `state_dict` + config + scaler e reavaliar as mesmas janelas dá
+**3,436 MW** contra 3,447 MW do treino (0,3 % — ordem de redução/ponto flutuante;
+mesmo valor da recarga da v0.6.0). O caminho `make test RUN_ID=...` (download do
+artefato via MLflow) **travou** neste ambiente ao baixar o pickle do modelo, o
+mesmo problema já registrado na v0.6.0; a consistência do checkpoint foi validada
+pelo arquivo local, que é o que o `cmd_test` acabaria usando depois do download.
 
 ---
 
-## 5. v0.1.0 vs v0.5.0 vs v0.6.0
+## 5. v0.1.0 vs v0.5.0 vs v0.6.0 (e v0.7.0)
 
 | Métrica (teste) | v0.1.0 | v0.5.0 | v0.6.0 |
 |---|---|---|---|
@@ -289,23 +323,25 @@ não a solução do viés. O viés residual de −2,9 MW **permanece** e não é
 por parâmetro: exigiria `η_el < 0`, e o treino/validação (onde o sinal é negativo)
 não sustenta isso. Corrigi-lo com informação do teste seria vazamento.
 
-O tratamento correto é de protocolo — validação com origem rolante, para que o
-regime de boosting entre no treino — e está na lista de próximos passos (§8).
+O tratamento correto é de protocolo — validação com origem rolante — e foi
+implementado na v0.7.0; os resultados estão em §9.
 
 ---
 
 ## 7. Testes
 
 ```bash
-make tests     # 45 casos, ~2 s
+make tests     # 73 casos, ~2 s
 ```
 
 | Arquivo | Casos | Cobre |
 |---|---|---|
-| `test_data.py` | 11 | diferenças finitas (rampa exata, unidades K/h, **convergência quadrática** em senoide, cadência irregular, série curta), janelas (`count/shape`, stride, conteúdo escalado, alvo no último passo, **nunca cruzam split**) e embargo do split temporal |
-| `test_model.py` | 14 | entrada `[N,W,5]`, forward finito, resíduo usa a derivada **medida** (sem autograd), não existe mais saída de temperatura, a previsão **usa o histórico** da janela, TCN e GRU disponíveis, backbone inválido rejeitado, `η_c` linear, `Q_0` com deriva, `η_el` aprendível e limitado, determinismo e queda da perda |
-| `test_physics.py` | 10 | sinal/unidades do resíduo, termo de acumulação K/h→MW, `P_B` e `ṁ` no lugar certo, diferenciabilidade em `Q_NG`, penalidade de bounds (η_c, h_u **e η_el**: dentro, acima, abaixo, gradiente) |
+| `test_data.py` | 16 | diferenças finitas (rampa exata, unidades K/h, **convergência quadrática** em senoide, cadência irregular, série curta), janelas (forma, stride, conteúdo escalado, alvo no último passo, **nunca cruzam split**), embargo e os **descritores de regime** (causalidade, neutralidade, limites, canais extras) |
+| `test_model.py` | 19 | entrada `[N,W,5|8]`, forward finito, resíduo usa a derivada **medida** (sem autograd), não existe saída de temperatura, a previsão **usa o histórico**, TCN/GRU, backbone inválido, `η_c` linear, `Q_0` com deriva, `η_el` aprendível e limitado, `C_p` identificado só quando habilitado e limitado, **seleção multiobjetivo**, determinismo e queda de perda |
+| `test_physics.py` | 11 | sinal/unidades do resíduo, termo de acumulação K/h→MW, `P_B` e `ṁ` no lugar certo, diferenciabilidade em `Q_NG`, penalidades de bounds (η_c, h_u, **η_el**, **C_p**) |
 | `test_envelope.py` | 7 | envelope 3,6–6,6 GJ/t, `h_u/η_c`, parâmetros de literatura dentro, v0.1 sinalizado fora, bordas inclusivas, `η_c(T)` e `Q_0` |
+| `test_walkforward.py` | 8 | folds cronológicos e disjuntos, purga entre blocos, treino expansivo, cobertura da cauda da série, fatiamento dos frames, perfil de regime, média/desvio do resumo, validações de entrada |
+| `test_uncertainty.py` | 9 | média/desvio/quantis do ensemble, cobertura, largura de intervalo, CRPS (ensaio perfeito, viés, escala), relatório e resumo de parâmetros |
 | `test_testreport.py` | 3 | contagem JUnit, relatório com falha, relatório todo verde |
 
 Os dois testes que a especificação pedia estão em `test_data.py`:
@@ -322,11 +358,12 @@ blocos dilatados (campo receptivo 15 de 48) o teste tolera as duas primeiras
 posições, que ficam fora do campo receptivo por construção.
 
 O relatório fica em `artifacts/test_reports/report.html` e no run
-`6715c356ffe84de0be13ca64a827b65c` do MLflow.
+`faf75f02767f45418caed1dbecf9d308` do MLflow.
 
 Não há teste de `train.py` nem dos plots: o loop é exercitado indiretamente pelo
 teste de determinismo/queda de perda e pelos treinos reais, e os artefatos são
-conferidos no MLflow.
+conferidos no MLflow. O módulo de walk-forward é testado só na aritmética de
+folds (o treino por fold é o mesmo `train()`, já coberto).
 
 ---
 
@@ -337,14 +374,17 @@ make setup                                  # uv sync + dvc pull
 make tune GRID=configs/grid.yaml GRID_EPOCHS=120
 make tune GRID=configs/grid_refine.yaml GRID_EPOCHS=120
 make tune GRID=configs/grid_bias.yaml GRID_EPOCHS=120   # η_el identificado
-make train                                  # config vencedora (janela 48), run final
-make test  RUN_ID=c1067fcb3e97455688b88a579a1faae2
+make tune GRID=configs/grid_v07.yaml GRID_EPOCHS=120    # ablação da v0.7
+make train                                  # config final, run final
+make walkforward                            # 4 folds purgados, 150 épocas
+make ensemble                               # 5 sementes, 150 épocas
+make test  RUN_ID=84d25957090e47aea8dda559f69b90e2
 make tests
 ```
 
 O dataset (`data/processados/pinn_v1_dataset.parquet`, 16.275 amostras) já vem
-pelo DVC; `make dataset` só é necessário para reconstruí-lo. Tudo roda em CPU
-(~1 min para 150 épocas).
+pelo DVC; `make dataset` só é necessário para reconstruí-lo. Tudo roda em CPU:
+150 épocas levam ~1 min, o walk-forward ~3,5 min e o ensemble de 5 sementes ~4 min.
 
 A partir da v0.6.0 o seed controla também a inicialização dos pesos, então
 `make train EPOCHS=150` reproduz o run final bit a bit (a menos de *nondeterminism*
@@ -352,22 +392,177 @@ de convolução).
 
 ---
 
-## 9. O que fica em aberto
+## 9. v0.7.0 — protocolo antes de parâmetro
 
-1. **Validação com origem rolante.** O split único faz o teste cair num regime
-   que o treino não viu, e a validação é um regime ainda mais atípico (boosting a
-   3 MW em 98,8 % do tempo). É a causa raiz do viés de −2,9 MW e da escolha de
-   checkpoint na época 5. Re-treinar com janelas *walk-forward* purgadas mediria
-   generalização temporal de verdade.
-2. **Covariável de regime explícita.** Um indicador lento (pull médio de 24 h,
-   fração de boosting na janela, `T_bath` relativo à média móvel) pode tornar o
-   nível identificável sem vazamento.
-3. **`C_p` fixo em 1.500 MJ/K.** É o parâmetro com maior efeito no resíduo e o
-   único ainda imposto. Identificá-lo (com *prior* forte) fecharia o balanço.
-4. **Seleção por múltiplas métricas.** Escolher só por RMSE de validação deixa
-   inclinação e resíduo fora da decisão — e o ranking por validação não
-   transportou para o teste (`w48_phys8` é o melhor teste entre os trials).
-   Registrar `implied_pull_slope` por época (já feito) permite seleção
-   multiobjetivo.
-5. **Incerteza.** *Ensemble* de sementes ou *last-layer Laplace* daria intervalos
-   de predição baratos no tamanho atual do modelo.
+A v0.7.0 executou os cinco itens de próximo passo do relatório anterior. O
+resultado geral é assimétrico: o item de **protocolo** (walk-forward) mudou a
+leitura dos resultados; os itens de **modelo** não se pagaram. Todos foram
+medidos, e é isso que esta seção registra.
+
+### 9.1 Protocolo walk-forward
+
+`src/pinn_gray_box/walkforward.py` constrói folds de **origem expansiva**: os
+primeiros 50 % da série são o treino mínimo; os 50 % restantes são cortados em 4
+blocos de teste iguais, cada um precedido por um bloco de validação do mesmo
+tamanho. Em cada fold:
+
+- treino = tudo antes do bloco de validação do fold (cresce de 8.131 para 14.233
+  amostras);
+- validação = bloco imediatamente anterior ao teste (1.011 amostras);
+- teste = bloco seguinte (1.017 amostras);
+- **purga de 6 amostras (3 h)** entre treino→validação e validação→teste, para
+  que a autocorrelação de 30 min não atravesse a fronteira;
+- scaler e janelas são refeitos **por fold**, sempre com o scaler ajustado
+  apenas no treino daquele fold.
+
+As janelas de cada bloco têm 48 amostras e as 47 primeiras linhas de cada bloco
+são aquecimento, como no split fixo.
+
+O que o protocolo **não** resolve: o mix de regime. Mesmo no fold 0, o treino tem
+10,3 % de tempo em boosting e o teste 95,5 % — a série inteira é assimétrica. O
+walk-forward dá uma distribuição de desempenho, não um treino representativo.
+
+### 9.2 Resultados walk-forward
+
+Mesma receita, dois modelos: a receita da v0.6.0 (controle) e a receita candidata
+da v0.7.0 (regime + `C_p` + seleção multiobjetivo). 4 folds × 150 épocas, seed do
+fold = 42 + índice.
+
+**Controle (receita v0.6.0)**
+
+| Fold | Treino (amostras) | boosting treino/teste | Val RMSE | Test RMSE | Viés teste | Baseline | Ganho | Inclinação | `η_el` |
+|---|---|---|---|---|---|---|---|---|---|
+| 0 | 8.131 | 10,3 % / 95,5 % | 3,573 | 3,582 | +2,563 | 4,490 | +20,2 % | 4,147 | 0,628 |
+| 1 | 10.165 | 23,5 % / 83,5 % | 3,143 | 4,890 | −3,975 | 3,567 | −37,1 % | 3,684 | 0,851 |
+| 2 | 12.199 | 29,0 % / 96,3 % | 3,375 | 1,639 | +0,487 | 3,725 | +56,0 % | 3,874 | 0,945 |
+| 3 | 14.233 | 38,9 % / 100 % | 2,275 | 2,487 | −2,235 | 5,914 | +57,9 % | 3,949 | 0,947 |
+| **média** | — | — | **3,091 ± 0,572** | **3,150 ± 1,407** | **−0,790 ± 2,893** | 4,424 | **+24,3 %** | **3,914 ± 0,191** | **0,843 ± 0,150** |
+
+**Candidata (receita v0.7.0: regime + `C_p` + multiobjetivo)**
+
+| Fold | Val RMSE | Test RMSE | Viés teste | Ganho | Inclinação | `η_el` | `C_p` |
+|---|---|---|---|---|---|---|---|
+| 0 | 3,433 | 3,455 | +2,839 | +23,1 % | 4,444 | 1,000 | 1500,0 |
+| 1 | 2,518 | 3,612 | −2,614 | −1,3 % | 3,882 | 0,992 | 1486,6 |
+| 2 | 1,841 | 4,997 | −4,324 | −34,1 % | 4,444 | 1,000 | 1500,0 |
+| 3 | 2,380 | 2,707 | −2,443 | +54,2 % | 3,987 | 0,895 | 1496,7 |
+| **média** | **2,543 ± 0,662** | **3,693 ± 0,955** | **−1,636 ± 3,101** | **+10,5 %** | **4,189 ± 0,298** | **0,972 ± 0,052** | 1495,8 |
+
+Leituras:
+
+- **O viés de −2,9 MW do split fixo não é uma propriedade do modelo, é uma
+draw.** No walk-forward da mesma receita o viés médio é −0,79 MW, com desvio de
+  2,9 MW e sinal trocado em dois dos quatro folds. O split fixo caiu justamente
+  num bloco de viés negativo forte.
+- **O RMSE walk-forward é pior que o do split fixo** (3,15 ± 1,41 contra 3,45
+  pontual), como esperado: o modelo é sempre avaliado no futuro sem reaproveitar
+  o período de teste, e os blocos iniciais têm treino pequeno.
+- **A inclinação fica no envelope em todos os folds** (3,68–4,15 GJ/t), assim
+  como no split fixo (4,04) — a propriedade física é a mais estável do trabalho.
+- **O controle é melhor que a candidata** em todas as métricas agregadas: −15 %
+  de RMSE, viés 2× menor, ganho sobre o baseline 2,3× maior. É por isso que a
+  configuração final da v0.7.0 é a receita da v0.6.0.
+- **O ganho sobre o baseline é instável** (−37 % a +58 %), o que é a mensagem
+  central para quem for usar o modelo: em média a PINN ganha, mas há trimestres
+  em que o OLS ganha. Um número único de "42,6 % de ganho" não se sustenta como
+  expectativa.
+
+### 9.3 Ablação das mudanças de modelo
+
+5 trials, 120 épocas, seed 42, tudo o mais constante (`configs/grid_v07.yaml`):
+
+| Trial | Regime | `C_p` id. | Seleção | Val RMSE | Test RMSE | Viés | Inclinação | `η_el` | `C_p` |
+|---|---|---|---|---|---|---|---|---|---|
+| `v06_equiv` | não | não | val_loss | **2,309** | **3,447** | **−2,918** | 4,036 | 0,952 | 1500,0 |
+| `regime` | sim | não | val_loss | 2,502 | 3,672 | −3,177 | 4,064 | 0,952 | 1500,0 |
+| `regime_cp` | sim | sim | val_loss | 2,502 | 3,672 | −3,178 | 4,064 | 0,952 | 1497,0 |
+| `multiobjective` | não | não | multiobjetivo | **2,309** | **3,447** | **−2,918** | 4,036 | 0,952 | 1500,0 |
+| `full` | sim | sim | multiobjetivo | 2,502 | 3,672 | −3,178 | 4,063 | 0,952 | 1497,0 |
+
+- **`v06_equiv` reproduz a v0.6.0 exatamente** (2,309 / 3,447 / −2,92), o que
+  valida o controle: as mudanças de código não alteraram o comportamento quando
+  as opções estão desligadas.
+- **Covariável de regime piora**: +0,19 MW na validação e +0,23 MW no teste. Os
+  três agregados (fração de boosting, pull relativo, `T_bath` relativo) são
+  quase constantes dentro da janela de 24 h e, como canais constantes, o TCN
+  praticamente não os usa; o que sobra é variância extra. No walk-forward a
+  diferença é maior ainda (3,69 contra 3,15 MW).
+- **`C_p` identificado é inerte**: moveu 3 MJ/K (0,2 % do prior) e não mudou
+  nenhuma métrica. O termo de acumulação `C_p·dT/dt` é pequeno frente ao balanço
+  para o ruído do termopar; o dado não tem informação para separar `C_p` de
+  `Q_0`. O prior de 1.500 MJ/K fica.
+- **Seleção multiobjetivo é um no-op aqui**: todos os checkpoints já estão dentro
+  do envelope 3,6–6,6 GJ/t, então o score é igual ao RMSE. Fica implementada e
+  testada, pronta para runs em que a plausibilidade esteja em jogo (foi o caso
+  de `w48_phys8` no grid de 2023).
+
+### 9.4 Ensemble de sementes e incerteza
+
+5 sementes (42–46), 150 épocas, receita final (`make ensemble`):
+
+| Métrica | Valor |
+|---|---|
+| RMSE do ensemble (média dos membros) | **3,315 MW** |
+| RMSE médio dos membros | 3,350 ± 0,606 MW |
+| Viés do ensemble | −2,739 MW |
+| Desvio preditivo médio | 0,773 MW |
+| Largura média do intervalo 90 % | 1,723 MW |
+| **Cobertura do intervalo 90 %** | **7,4 %** |
+| CRPS | 2,574 MW |
+| Correlação \|erro\| × desvio | 0,39 |
+| RMSE do baseline OLS | 6,006 MW |
+
+Parâmetros entre sementes: `η_el` 0,939 ± 0,065; `η_c(1150 °C)` 0,532 ± 0,033;
+`h_u` 1.987 ± 15 MJ/t; `Q_0` 10,4 ± 1,8 MW; inclinação 3,751 ± 0,251 GJ/t.
+
+Leituras:
+
+- **O ensemble melhora a predição pontual** (3,315 contra 3,350 do membro médio):
+  a média cancela parte da variância de inicialização.
+- **A cobertura é péssima: 7,4 % para um intervalo nominal de 90 %.** O desvio
+  entre sementes (0,77 MW) é muito menor que o erro real (3,3 MW), porque o erro
+  é de **regime**, não de inicialização. Um ensemble de sementes não é uma
+  incerteza calibrada e não deve ser apresentado como intervalo de confiança.
+- **Duas das cinco sementes caem fora do envelope** de inclinação (3,41 e 3,59
+  GJ/t). O valor 4,036 do run final é uma draw favorável: a propriedade física é
+  estável entre folds e entre arquiteturas, mas não entre sementes.
+- **O espalhamento tem algum sinal**: correlação 0,39 entre \|erro\| e desvio
+  preditivo. Serve para *priorizar* revisão humana, não para calibrar.
+
+### 9.5 O que fica da v0.7.0
+
+| Item do §11 anterior | Status | Resultado |
+|---|---|---|
+| Walk-forward purgado | **feito e adotado** | 3,150 ± 1,407 MW; viés −0,79 ± 2,89 MW; melhor que o split fixo como leitura de generalização |
+| Covariável de regime | feito, **rejeitado** | piora validação, teste e walk-forward |
+| Identificar `C_p` | feito, **rejeitado** | parámetro inerte (0,2 % de movimento); prior mantido |
+| Seleção multiobjetivo | feito, **disponível** | no-op nesta série (todos os checkpoints no envelope), testado |
+| Incerteza por ensemble | feito, **com ressalva** | melhora a predição pontual, mas cobertura 7 % — não é intervalo de confiança |
+
+A decisão de manter a receita da v0.6.0 na `configs/base.yaml` é deliberada: as
+opções novas continuam no schema (e no grid de ablação), mas o modelo publicado é
+o que sobreviveu à comparação walk-forward.
+
+---
+
+## 10. O que fica em aberto
+
+1. **Calibração da incerteza.** O ensemble de sementes não cobre o erro de
+   regime. Conformal prediction sobre os resíduos walk-forward (ou um termo
+   explícito de incerteza de regime) daria intervalos com cobertura honesta sem
+   fingir que a inicialização é a única fonte de erro.
+2. **Covariável de regime desenhada para o backbone.** Os três agregados
+   falharam como canais constantes. Alternativas: concatenar o descritor só na
+   cabeça (fora da convolução), usar um segundo encoder lento, ou condicionar
+   `η_el` ao regime (`η_el = f(boost_fraction)`).
+3. **`C_p` com mais informação.** Identificá-lo exige excitacão térmica
+   (paradas, mudanças de pull) ou medição de massa/vazão; com o sinal atual ele
+   é confundível com `Q_0`. Um experimento controlado de resfriamento aquecimento
+   fecharia o balanço.
+4. **Horizonte de previsão.** O modelo prevê o instante seguinte. Prever 1–8 h à
+   frente (multi-step) é o uso operacional, e o walk-forward já dá o arcabouço de
+   avaliação.
+5. **Blocos walk-forward iniciais.** Os dois primeiros folds têm treino pequeno e
+   puxam a média para cima. Uma variante com treino mínimo maior (60–70 %) ou
+   *rolling* (janela fixa) mostraria se o ganho do fold 3 é o regime permanente.
+

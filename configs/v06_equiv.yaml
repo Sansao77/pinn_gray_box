@@ -1,0 +1,84 @@
+# v0.6.0 control recipe under the v0.7.0 code, for the walk-forward comparison.
+# Same window (48), same seed schedule and same 150 epochs as configs/base.yaml;
+# only the three v0.7.0 additions are switched off:
+#   data.regime_features = false, model.identify_cp = false, train.selection = val_loss
+# Generated from base.yaml, so it stays a complete, standalone configuration.
+data:
+  raw_path: data/brutos/dataset.csv
+  start: '2022-11-01'
+  end: '2024-02-21'
+  lhv_bounds:
+  - 7000.0
+  - 10500.0
+  pull_bounds:
+  - 200.0
+  - 1500.0
+  min_q_ng_mw: 5.0
+  temp_bounds:
+  - 200.0
+  - 1750.0
+  interp_limit_hours: 2.0
+  temp_smooth_samples: 5
+  train_frac: 0.7
+  val_frac: 0.15
+  test_frac: 0.15
+  window_length: 48
+  window_stride: 1
+  regime_features: false
+model:
+  backbone: tcn
+  tcn_channels:
+  - 32
+  - 32
+  - 32
+  tcn_kernel_size: 3
+  gru_hidden: 48
+  gru_layers: 1
+  hidden_layers:
+  - 32
+  - 32
+  activation: tanh
+  cp_mj_per_k: 1500.0
+  identify_cp: false
+  eta_el: 1.0
+  eta_c_init: 0.45
+  h_u_init: 2000.0
+  q0_init: 8.0
+  t_ref_c: 1150.0
+  dropout: 0.0
+loss:
+  lambda_physics: 2.0
+  lambda_bounds: 1.0
+  eta_c_bounds:
+  - 0.3
+  - 0.6
+  h_u_bounds:
+  - 1500.0
+  - 3000.0
+  eta_el_bounds:
+  - 0.0
+  - 1.0
+  cp_bounds:
+  - 1200.0
+  - 1800.0
+train:
+  epochs: 150
+  batch_size: 512
+  learning_rate: 0.001
+  weight_decay: 1.0e-05
+  grad_clip: 5.0
+  physics_lr_multiplier: 50.0
+  seed: 42
+  lr_min_frac: 0.02
+  eval_every: 5
+  num_workers: 0
+  selection: val_loss
+  selection_envelope_penalty_mw: 0.5
+tracking:
+  tracking_uri: http://127.0.0.1:5000
+  experiment: pinn_gray_box
+  run_name: wf-v06_equiv
+  log_model: true
+  register_model: false
+  registered_model_name: pinn_gray_box_furnace
+output_dir: artifacts/runs

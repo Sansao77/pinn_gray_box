@@ -31,6 +31,14 @@ KCAL_TO_KJ = 4.1868  # 1 kcal = 4.1868 kJ
 FEATURES = ["t_hours", "pull_tph", "p_b_mw", "t_crown_c", "t_bath_c"]
 TARGETS = ["q_ng_mw"]
 
+# Regime descriptors (v0.7.0): slow state of the furnace, aggregated over the
+# same causal window the backbone reads.  Appended as constant channels, they
+# give the model a way to condition the level on the operating regime (booster
+# duty cycle, pull and bath temperature relative to the recent past) without any
+# future information and without a hand-crafted lag per input.
+REGIME_FEATURES = ["boost_fraction", "pull_relative", "t_bath_relative_10k"]
+BOOST_ON_MW = 0.5  # a booster circuit reading above this is considered on
+
 COLUMN_FRIENDLY = {
     "q_ng_mw": "Natural gas power Q_NG (MW)",
     "p_b_mw": "Electric boosting power P_B (MW)",
@@ -243,6 +251,40 @@ def finite_difference_per_hour(
     else:
         t_hours = np.asarray(t_hours, dtype=np.float64)
     return np.gradient(values, t_hours)
+
+
+def regime_window_features(
+    p_b_mw: np.ndarray,
+    pull_tph: np.ndarray,
+    t_bath_c: np.ndarray,
+    window_length: int,
+) -> np.ndarray:
+    """Slow regime descriptors of every causal window, shape ``(N, 3)``.
+
+    Row ``k`` describes the window that *ends* at sample ``k + window_length - 1``:
+
+    * ``boost_fraction`` -- share of the window with ``P_B > 0.5 MW``, in [0, 1];
+    * ``pull_relative`` -- ``pull(end) / mean(pull in window) - 1``, clipped to
+      [-1, 1]; how hard the furnace is pulling compared with its own recent past;
+    * ``t_bath_relative_10k`` -- ``(T_bath(end) - mean(T_bath in window)) / 10 K``,
+      clipped to [-3, 3]; whether the bath is heating or cooling.
+
+    All three are dimensionless and already O(1), so they are appended to the
+    standardised features without a second scaler.  Every aggregate uses only
+    samples at or before the window end (the prediction target), so the
+    descriptors stay causal even though they are broadcast over the window.
+    """
+    if window_length < 1:
+        raise ValueError("window_length must be >= 1")
+    arrays = [np.asarray(v, dtype=np.float64) for v in (p_b_mw, pull_tph, t_bath_c)]
+    if any(a.size < window_length for a in arrays):
+        raise ValueError("series shorter than window_length")
+    p_b, pull, t_bath = (np.lib.stride_tricks.sliding_window_view(a, window_length) for a in arrays)
+    boost_fraction = np.mean(p_b > BOOST_ON_MW, axis=1)
+    pull_mean = pull.mean(axis=1)
+    pull_relative = np.clip(pull[:, -1] / np.maximum(pull_mean, 1e-6) - 1.0, -1.0, 1.0)
+    t_relative = np.clip((t_bath[:, -1] - t_bath.mean(axis=1)) / 10.0, -3.0, 3.0)
+    return np.column_stack([boost_fraction, pull_relative, t_relative])
 
 
 def temporal_split(df: pd.DataFrame, cfg: DataConfig) -> dict[str, pd.DataFrame]:

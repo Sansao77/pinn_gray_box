@@ -1,0 +1,60 @@
+# Ablation grid for v0.7.0 (forward-looking, not a hyperparameter search).
+#
+# Every v0.7.0 change is measured against the v0.6.0 recipe, one at a time, with
+# the same 120 epochs and the same seed.  The winner is NOT selected here: the
+# point is to attribute the effect of each change, and the final configuration is
+# `full` trained with configs/base.yaml (150 epochs).
+#
+#   make tune GRID=configs/grid_v07.yaml GRID_EPOCHS=120
+#
+# Columns in the result table: validation RMSE, test RMSE, test bias, implied
+# pull slope h_u/eta_c (envelope 3.6-6.6 GJ/t), eta_el, C_p.
+
+epochs: 120
+
+trials:
+  # v0.6.0 behaviour under v0.7.0 code: fixed C_p, no regime features, checkpoint
+  # chosen by validation loss.  Should reproduce ~2.31 / 3.45 MW.
+  - name: v06_equiv
+    data:
+      regime_features: false
+    model:
+      identify_cp: false
+    train:
+      selection: val_loss
+
+  # Only the three causal regime descriptors.
+  - name: regime
+    data:
+      regime_features: true
+    model:
+      identify_cp: false
+    train:
+      selection: val_loss
+
+  # Regime descriptors + identified C_p, still selecting by validation loss.
+  - name: regime_cp
+    data:
+      regime_features: true
+    model:
+      identify_cp: true
+    train:
+      selection: val_loss
+
+  # Only the multi-objective checkpoint selection (plausibility penalty).
+  - name: multiobjective
+    data:
+      regime_features: false
+    model:
+      identify_cp: false
+    train:
+      selection: multiobjective
+
+  # Everything: this is the v0.7.0 recipe.
+  - name: full
+    data:
+      regime_features: true
+    model:
+      identify_cp: true
+    train:
+      selection: multiobjective

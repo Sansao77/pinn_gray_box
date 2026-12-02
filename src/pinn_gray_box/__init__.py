@@ -5,4 +5,4 @@ measured bath temperature -- and its finite difference -- entering the energy
 balance.  See ``docs/arquitetura.md`` for the modelling rationale.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"

@@ -4,6 +4,8 @@
 #   make setup       ambiente + dependências + `dvc pull`
 #   make dataset     reconstrói o dataset da PINN e versiona com `dvc add`
 #   make tune        grid de hiperparâmetros e treino da melhor configuração
+#   make walkforward valida em folds walk-forward (generalização temporal)
+#   make ensemble    ensemble de sementes (incerteza + média robusta)
 #   make test        reavalia um run já treinado direto do MLflow
 #
 # Variáveis sobrescrevíveis:
@@ -24,6 +26,8 @@ CONFIG    ?= configs/base.yaml
 GRID      ?= configs/grid.yaml
 EPOCHS    ?= 150
 GRID_EPOCHS ?= 120
+WF_FOLDS  ?= 4
+SEEDS     ?= 42,43,44,45,46
 RUN_ID    ?=
 RUN_NAME  ?=
 DATASET   ?= data/processados/pinn_v1_dataset.parquet
@@ -89,6 +93,16 @@ train: check-venv mlflow-check  ## treina uma configuração e loga no MLflow
 .PHONY: tune
 tune: check-venv mlflow-check  ## roda o grid, escolhe por validação e treina a melhor config
 	$(PY) -m pinn_gray_box tune --grid $(GRID) --epochs $(GRID_EPOCHS) --train-best
+
+.PHONY: walkforward
+walkforward: check-venv mlflow-check  ## valida em 4 folds walk-forward purgados
+	$(PY) -m pinn_gray_box walkforward --folds $(WF_FOLDS) --epochs $(EPOCHS) \
+		$(if $(RUN_NAME),--run-name $(RUN_NAME))
+
+.PHONY: ensemble
+ensemble: check-venv mlflow-check  ## treina o ensemble de sementes e reporta a incerteza
+	$(PY) -m pinn_gray_box ensemble --seeds $(SEEDS) --epochs $(EPOCHS) \
+		$(if $(RUN_NAME),--run-name $(RUN_NAME))
 
 .PHONY: test
 test: check-venv mlflow-check  ## reavalia no split de teste um run salvo no MLflow

@@ -1,4 +1,4 @@
-# Base configuration for the v0.6.0 PINN gray-box model.
+# Base configuration for the v0.7.0 PINN gray-box model.
 # Every value here is logged to MLflow as a run parameter.
 #
 # Changes with respect to v0.1.0:
@@ -10,7 +10,14 @@
 #     the winner of the two tuning rounds, so `make train` reproduces the
 #     published v0.6.0 run;
 #   * since v0.6.0, eta_el is an identified parameter (bounds [0, 1]) instead of
-#     being fixed at 1.0 -- only its initial value lives under `model`.
+#     being fixed at 1.0 -- only its initial value lives under `model`;
+#   * v0.7.0 adds the purged walk-forward protocol (cli walkforward) and a seed
+#     ensemble (cli ensemble), plus three optional model/selection changes that
+#     were ablation-tested and did NOT survive: data.regime_features,
+#     model.identify_cp and train.selection are therefore OFF here, i.e. this file
+#     keeps the v0.6.0 recipe, which the walk-forward comparison validated as the
+#     better one (see docs/treinamento_resultados.md).  The switches remain in the
+#     schema for reproduction (configs/grid_v07.yaml).
 
 data:
   raw_path: data/brutos/dataset.csv
@@ -27,6 +34,10 @@ data:
   test_frac: 0.15
   window_length: 48
   window_stride: 1
+  # Ablation (configs/grid_v07.yaml): appending the three window aggregates made
+  # validation and test worse (2.31 -> 2.50 MW val, 3.45 -> 3.67 MW test) and the
+  # walk-forward mean worse (3.15 -> 3.69 MW).  Kept off.
+  regime_features: false
 
 model:
   backbone: tcn            # tcn | gru
@@ -37,6 +48,9 @@ model:
   hidden_layers: [32, 32]
   activation: tanh
   cp_mj_per_k: 1500.0
+  # Ablation: identifying C_p moved it by <0.3 % (1497 MJ/K) and changed no metric;
+  # the accumulation term is too small to identify it.  Kept fixed at the prior.
+  identify_cp: false
   eta_el: 1.0
   eta_c_init: 0.45
   h_u_init: 2000.0
@@ -51,6 +65,9 @@ loss:
   h_u_bounds: [1500.0, 3000.0]
   # eta_el is identified (init 1.0 in model.eta_el); this is its plausible range.
   eta_el_bounds: [0.0, 1.0]
+  # C_p is identified around the 1500 MJ/K prior; narrow bounds keep it from
+  # trading off against Q_0.
+  cp_bounds: [1200.0, 1800.0]
 
 train:
   epochs: 150
@@ -59,6 +76,12 @@ train:
   weight_decay: 0.00001
   grad_clip: 5.0
   physics_lr_multiplier: 50.0
+  # "multiobjective" adds 0.5 MW to checkpoints whose implied pull slope leaves
+  # the 3.6-6.6 GJ/t envelope.  It was implemented and ablated (grid_v07): every
+  # checkpoint of these runs is already inside the envelope, so it changes nothing
+  # here.  Off by default to keep this file equal to the validated recipe.
+  selection: val_loss
+  selection_envelope_penalty_mw: 0.5
   seed: 42
   lr_min_frac: 0.02
   eval_every: 5
@@ -67,7 +90,7 @@ train:
 tracking:
   tracking_uri: http://127.0.0.1:5000
   experiment: pinn_gray_box
-  run_name: pinn-v0.6.0
+  run_name: pinn-v0.7.0
   log_model: true
   register_model: false
   registered_model_name: pinn_gray_box_furnace

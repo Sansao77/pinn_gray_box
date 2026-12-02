@@ -79,6 +79,8 @@ def bounds_penalty(
     h_u_bounds: tuple[float, float],
     eta_el: torch.Tensor | float | None = None,
     eta_el_bounds: tuple[float, float] = (0.0, 1.0),
+    cp: torch.Tensor | float | None = None,
+    cp_bounds: tuple[float, float] = (1200.0, 1800.0),
 ) -> torch.Tensor:
     """ReLU plausibility penalty of the specification, in relative units.
 
@@ -98,4 +100,9 @@ def bounds_penalty(
         # instead of the lower bound (which would divide by zero).
         scale = hi if hi > 0 else 1.0
         penalty = penalty + (torch.relu(lo - eta_el_t) + torch.relu(eta_el_t - hi)) / scale
+    if cp is not None:
+        # Same relative normalisation for the identified heat capacity (MJ/K).
+        lo, hi = cp_bounds
+        cp_t = cp if torch.is_tensor(cp) else torch.tensor(float(cp), dtype=penalty.dtype)
+        penalty = penalty + (torch.relu(lo - cp_t) + torch.relu(cp_t - hi)) / hi
     return penalty

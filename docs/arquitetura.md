@@ -1,14 +1,17 @@
-# Arquitetura — PINN gray-box v0.6.0
+# Arquitetura — PINN gray-box v0.7.0
 
 Este documento descreve **como o modelo está montado**: o que veio do artigo
 gray-box, o que foi acrescentado para virar uma PINN, como os dados entram, quais
 equações a rede precisa satisfazer e por que cada peça existe. O treinamento, os
 resultados e os testes estão em [`treinamento_resultados.md`](treinamento_resultados.md).
 
-Versão: `0.6.0` — backbone temporal, temperatura do banho **medida** no balanço e
-`η_el` identificado. Resultados e diagnóstico do viés em
-[`treinamento_resultados.md`](treinamento_resultados.md) e
-[`relatorio_tecnico.md`](relatorio_tecnico.md).
+Versão: `0.7.0` — backbone temporal, temperatura do banho **medida** no balanço,
+`η_el` identificado, validação **walk-forward** purgada e ensemble de sementes.
+As três mudanças de modelo opcionais da v0.7.0 (descritores de regime, `C_p`
+identificado, seleção multiobjetivo) estão implementadas e foram medidas; não
+melhoraram o resultado e ficaram **desligadas** na configuração final. Resultados
+em [`treinamento_resultados.md`](treinamento_resultados.md) §9 e
+[`relatorio_tecnico.md`](relatorio_tecnico.md) §11.
 
 ---
 
@@ -83,6 +86,7 @@ irrelevante, já que ela é um dado de entrada.
 | `Q_0(t)` | `softplus(q0_raw) + q0_trend · t[anos]` | perdas estruturais com deriva lenta (desgaste de refratário, fuligem em regenerador) |
 | `h_u` | escalar aprendível | entalpia útil por tonelada de vidro |
 | `η_el` | escalar aprendível, limitado a [0, 1] | fração da energia de boosting que entra no banho (desde a v0.6.0; antes fixo em 1,0) |
+| `C_p` | constante 1.500 MJ/K; **opcionalmente** `nn.Parameter` em [1200, 1800] | capacidade térmica do banho. Identificá-la (`model.identify_cp`) moveu o valor <0,3 % e não mudou métrica alguma: o termo de acumulação é pequeno frente ao ruído do termopar |
 
 `η_c` e `h_u` ficam **sem clamp**: os limites são impostos por penalidade ReLU
 (seção 5). Assim o valor identificado é inspecionável. `η_el` é `nn.Parameter`
@@ -145,6 +149,26 @@ Alvos e diagnóstico ficam no **último passo** da janela: `q_ng_mw`, `t_bath_c`
 de origem de cada janela, e é isso que permite alinhar predições, baseline e
 figuras com o frame original.
 
+### Descritores de regime (opcional, v0.7.0)
+
+Com `data.regime_features: true` três agregados causais da própria janela são
+anexados como canais constantes (`data.regime_window_features`):
+
+| Canal | Definição | Faixa |
+|---|---|---|
+| `boost_fraction` | fração da janela com `P_B > 0,5 MW` | [0, 1] |
+| `pull_relative` | `pull(fim) / média(pull na janela) − 1` | [−1, 1] |
+| `t_bath_relative_10k` | `(T_bath(fim) − média na janela) / 10 K` | [−3, 3] |
+
+Todos são O(1) e não precisam de segundo scaler. Cada agregado usa apenas
+amostras até o fim da janela, então a causalidade é preservada mesmo com o canal
+repetido em todos os passos.
+
+**Não são usados na configuração final.** A ablação (`configs/grid_v07.yaml`)
+mostrou piora de 2,31 → 2,50 MW na validação e de 3,45 → 3,67 MW no teste, e de
+3,15 → 3,69 MW no walk-forward. Como canais constantes, o TCN quase não os utiliza;
+ficam como opção para uma cabeça separada (ver §6).
+
 Normalização: `Standardizer` (z-score) ajustado **só no treino** e serializado
 junto do modelo.
 
@@ -153,7 +177,7 @@ junto do modelo.
 ## 4. Estrutura do modelo
 
 ```
-janela (24 × 5, normalizada)
+janela (24 × 5, normalizada; 24 × 8 com regime_features)
         │
    backbone temporal causal           ← config.model.backbone
         │   tcn: 3 blocos dilatados (d = 1, 2, 4), 32 canais, kernel 3
@@ -205,15 +229,20 @@ divididas pelos próprios limites, senão `λ` misturaria unidades.
 | `data.py` | limpeza, features físicas, bandas de termopar, `Standardizer`, `finite_difference_per_hour`, split temporal |
 | `physics.py` | `balance_residual` (Eq. 1), `bounds_penalty`, envelope de pull |
 | `model.py` | `PINNGrayBox`: backbones TCN/GRU + cabeça + parâmetros físicos |
-| `train.py` | `make_windowed_tensors`, loop de treino, seleção por validação, avaliação |
+| `train.py` | `make_windowed_tensors`, loop de treino, seleção de checkpoint (`val_loss`/multiobjetivo), avaliação |
 | `evaluate.py` | baseline OLS gray-box, métricas, artefatos de avaliação |
 | `plots.py` | curvas de perda, previsto vs. medido, resíduos, sensibilidade, paridade |
 | `tracking.py` | `RunLogger` (MLflow + no-op), log/carregamento do modelo |
-| `cli.py` | `prepare`, `train`, `tune`, `test` |
+| `walkforward.py` | folds de origem expansiva com purga, fatiamento e resumo (v0.7.0) |
+| `uncertainty.py` | média/desvio/quantis, cobertura, CRPS e resumo de parâmetros do ensemble, só NumPy (v0.7.0) |
+| `cli.py` | `prepare`, `train`, `tune`, `test`, `walkforward`, `ensemble` |
 
 O fluxo é unidirecional: `data → model/physics → train → evaluate → tracking`. Nada
 em `physics.py` ou `model.py` importa MLflow, o que mantém o núcleo testável sem
-servidor.
+servidor. O walk-forward reutiliza o mesmo `train()` por fold, com scaler e
+janelas refeitos dentro de cada fold; o ensemble reutiliza o mesmo `train()` por
+semente. A aritmética dos dois fica em módulos sem torch (só os folds) e sem
+torch (incerteza), testável sem treinar.
 
 ---
 
@@ -251,24 +280,56 @@ observado e corrigido na v0.1.0, mantido aqui.
 **Split cronológico com embargo.** Split aleatório vazaria estado térmico entre
 treino e teste (autocorrelação de horas), inflando as métricas.
 
+**Walk-forward purgado como leitura principal (v0.7.0).** O split único mede um
+período; não mede generalização. Os folds de origem expansiva (~50 % de treino
+mínimo, 4 blocos de validação+teste, purga de 3 h, scaler refeito por fold) dão
+média e desvio entre períodos e mostram que o viés de −2,9 MW do split fixo é uma
+*draw*, não uma propriedade do modelo. Adotado como protocolo; o número do split
+fixo continua reportado para comparabilidade histórica.
+
+**Descritores de regime rejeitados (v0.7.0).** Os três agregados causais foram
+implementados, testados e ablacionados. Como canais constantes eles não são
+usados pelo TCN e apenas adicionam variância. Ficam disponíveis
+(`data.regime_features`) para uma variante que os injete na cabeça ou condicione
+`η_el` ao regime.
+
+**`C_p` identificado rejeitado (v0.7.0).** Implementado como `nn.Parameter` com
+bounds [1200, 1800] e penalidade relativa. Moveu 3 MJ/K em 120 épocas e produziu
+métricas idênticas: o termo `C_p·dT/dt` é pequeno e confundível com `Q_0` neste
+dataset. Fica desligado, com o prior de 1,5 GJ/K.
+
+**Seleção multiobjetivo disponível, não padrão.** O score soma 0,5 MW a
+checkpoints fora do envelope de inclinação. Na série atual todos os checkpoints
+estão dentro, então o score é o próprio RMSE; fica como guarda para runs em que a
+plausibilidade esteja em jogo.
+
+**Ensemble de sementes como média, não como intervalo.** Cinco seeds melhoram a
+predição pontual (RMSE 3,31 contra 3,35 do membro médio) mas cobrem apenas 7,4 %
+do intervalo nominal de 90 %: a variância entre sementes não representa o erro de
+regime. É usado como média robusta e sinal de priorização, jamais como barra de
+erro.
+
 **Modelo salvo em `pickle`.** O `forward` recebe um dicionário de grandezas
 físicas, então o formato `pt2` do MLflow exigiria `input_example` artificial.
 `pickle` preserva o comportamento exato.
 
 ---
 
-## 7. Limitações conhecidas da v0.6.0
+## 7. Limitações conhecidas da v0.7.0
 
-- **`C_p` fixo em 1.500 MJ/K**, herdado do artigo; é o único parâmetro ainda
-  totalmente imposto e a maior fonte de erro sistemático na inclinação implícita
-  (`h_u/η_c`).
+- **`C_p` fixo em 1.500 MJ/K**, e a tentativa de identificá-lo mostrou que o dado
+  não contém informação para isso: o parâmetro ficou inerte e confundível com
+  `Q_0`. Fechar o balanço exige excitação térmica ou medição de massa, não um
+  bound mais largo.
 - **`η_el` só é identificável se a relação boosting↔gás for estável**, o que não
   vale entre validação e teste (a inclinação OLS `Q_NG ~ P_B` muda de −3,28 para
-  +0,96 MW/MW). O 0,956 deve ser lido como limite superior imposto pelos dados de
-  treino/validação, não como eficiência medida.
-- **Validação e teste são regimes atípicos**: boosting ligado em 98,8 % da
-  validação e 94,5 % do teste, contra 24,9 % do treino. É a causa do viés de
-  −2,9 MW no teste e da seleção de checkpoint na época 5.
+  +0,96 MW/MW). No walk-forward ele varia de 0,63 a 0,95 entre folds; o 0,956 do
+  run final é um limite superior, não uma eficiência medida.
+- **O regime continua assimétrico mesmo no walk-forward**: no fold 0 o treino tem
+  10,3 % de tempo em boosting e o teste 95,5 %. Os folds dão uma distribuição de
+desempenho, não um treino representativo.
+- **A incerteza não está calibrada**: o intervalo de 90 % do ensemble cobre 7,4 %
+  das observações, porque o erro dominante é de regime, não de inicialização.
 - **`dT/dt` herda o ruído do termopar**: a mediana móvel reduz, mas não elimina;
   a variância da derivada cresce com `1/dt`.
 - **Campo receptivo de 15 amostras** no TCN padrão: só 7,5 h de contexto chegam
@@ -277,8 +338,9 @@ físicas, então o formato `pt2` do MLflow exigiria `input_example` artificial.
   o caminho.
 - **Bandas de termopar por tercis** assumem que a ordenação relativa dos sensores
   não muda — razoável, mas sensível a troca/calibração de termopar.
-- **Sem incerteza**: as saídas são pontuais; não há quantificação de incerteza
-  epistêmica nem intervalo de confiança nos parâmetros identificados.
+- **Incerteza só por ensemble de sementes**, e subcalibrada (cobertura 7,4 %).
+  Não há intervalo de confiança nos parâmetros identificados; entre sementes,
+  duas de cinco caem fora do envelope de inclinação.
 - **Runs da v0.1.0 não são recarregáveis** por `make test RUN_ID=...`: a
   arquitetura e o `state_dict` mudaram. O `cmd_test` ignora chaves de config que
   não existem mais (`prune=True`), mas os pesos antigos não encaixam no modelo

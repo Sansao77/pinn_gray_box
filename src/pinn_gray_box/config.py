@@ -41,6 +41,12 @@ class DataConfig:
     # windows are built inside each split, so nothing crosses a split boundary.
     window_length: int = 24
     window_stride: int = 1
+    # v0.7.0: append three slow regime descriptors computed from the window
+    # (booster duty cycle, pull relative to the window mean, bath temperature
+    # relative to the window mean).  They are causal aggregates of the same
+    # window the model already reads, so no future information is introduced.
+    # Default False keeps v0.6.0 checkpoints reloadable.
+    regime_features: bool = False
 
 
 @dataclass
@@ -58,6 +64,9 @@ class ModelConfig:
     activation: str = "tanh"
     # Parametric physics heads.
     cp_mj_per_k: float = 1500.0  # glass bath heat capacity (MJ/K), prior
+    # v0.7.0: identify C_p around that prior instead of imposing it (bounds in
+    # ``LossConfig.cp_bounds``).  Default False keeps v0.6.0 reloadable.
+    identify_cp: bool = False
     # Initial value of the electrical-boosting efficiency.  It is a learned
     # parameter (see ``LossConfig.eta_el_bounds``): the article assumes 1.0, but
     # in this plant the boosters heat the superstructure more than the bath, so
@@ -82,6 +91,10 @@ class LossConfig:
     # Efficiency of the electrical boosters, identified instead of fixed: 1.0
     # would mean every MW of booster power displaces 1/eta_c MW of gas.
     eta_el_bounds: tuple[float, float] = (0.0, 1.0)
+    # Narrow window around the literature prior: C_p is the parameter with the
+    # largest effect on the residual and trades off against Q_0, so it is only
+    # identifiable with a strong prior.
+    cp_bounds: tuple[float, float] = (1200.0, 1800.0)
 
 
 @dataclass
@@ -100,13 +113,18 @@ class TrainConfig:
     lr_min_frac: float = 0.02
     eval_every: int = 5
     num_workers: int = 0
+    # Checkpoint selection.  ``val_loss`` is the v0.6.0 behaviour; ``multiobjective``
+    # adds a fixed penalty (MW) to checkpoints whose implied pull slope falls
+    # outside the physical envelope, so plausibility participates in the choice.
+    selection: str = "val_loss"
+    selection_envelope_penalty_mw: float = 0.5
 
 
 @dataclass
 class TrackingConfig:
     tracking_uri: str = "http://127.0.0.1:5000"
     experiment: str = "pinn_gray_box"
-    run_name: str = "pinn-v0.5.0"
+    run_name: str = "pinn-v0.7.0"
     log_model: bool = True
     register_model: bool = False
     registered_model_name: str = "pinn_gray_box_furnace"

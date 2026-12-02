@@ -11,9 +11,10 @@ import torch
 
 from . import plots
 from .config import Config
+from .data import REGIME_FEATURES
 from .model import PINNGrayBox
 from .physics import PULL_SLOPE_ENVELOPE_GJ_PER_T  # noqa: F401  (re-exported: tests and callers use it)
-from .train import Tensors
+from .train import Tensors, selection_score
 
 __all__ = [
     "PULL_SLOPE_ENVELOPE_GJ_PER_T",
@@ -106,6 +107,8 @@ def identified_parameters(model: PINNGrayBox, t_median_c: float) -> dict[str, fl
         "q0_mw": float(torch.nn.functional.softplus(model.q0_raw).detach()),
         "q0_trend_mw_per_year": float(model.q0_trend.detach()),
         "eta_el": float(model.eta_el.detach()),
+        "cp_mj_per_k": float(model.cp_value().detach()),
+        "cp_identified": float(model.identify_cp),
         "implied_pull_slope_gj_per_t": implied_slope,
         "implied_slope_in_envelope": float(lo <= implied_slope <= hi),
         "envelope_lo_gj_per_t": lo,
@@ -160,11 +163,18 @@ def build_artifacts(
     metrics["test_rmse_improvement_vs_baseline_pct"] = float(
         100.0 * (1.0 - metrics["test_rmse_mw"] / metrics["test_baseline_rmse_mw"])
     )
-
     # --- identified physics -------------------------------------------------
     t_median = float(frames["train"]["t_bath_c"].median())
     params = identified_parameters(model, t_median)
     metrics.update({k: v for k, v in params.items()})
+    # Multi-objective selection score of each split: RMSE plus a penalty when the
+    # implied pull slope leaves the physical envelope (needs the slope above).
+    for split in ("train", "val", "test"):
+        metrics[f"{split}_selection_score_mw"] = selection_score(
+            metrics[f"{split}_rmse_mw"],
+            metrics["implied_pull_slope_gj_per_t"],
+            penalty_mw=cfg.train.selection_envelope_penalty_mw,
+        )
     (out_dir / "identified_parameters.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
 
     test_frame = scored["test"]
@@ -174,6 +184,10 @@ def build_artifacts(
             "backbone": cfg.model.backbone,
             "window_length": cfg.data.window_length,
             "window_stride": cfg.data.window_stride,
+            "input_features": "base+regime" if cfg.data.regime_features else "base",
+            "regime_features": list(REGIME_FEATURES) if cfg.data.regime_features else [],
+            "cp_identified": bool(cfg.model.identify_cp),
+            "checkpoint_selection": cfg.train.selection,
             "physics_derivative": "finite_difference_of_measured_t_bath",
         },
         "graybox_baseline_coefficients": coef,

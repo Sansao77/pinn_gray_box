@@ -1,4 +1,4 @@
-"""PINN architecture (v0.5.0): a temporal backbone plus gray-box physics heads.
+"""PINN architecture (v0.7.0): a temporal backbone plus gray-box physics heads.
 
 The model reads a sliding window of measurements
 
@@ -18,10 +18,13 @@ Two changes with respect to v0.1.0:
   thermal hysteresis of the glass bath is represented by the window instead of
   only by the instantaneous ``C_p dT/dt`` term.
 
-The gray-box parameters ``eta_c(T)`` and ``Q_0(t)`` are still learned jointly
-with the network and stay unconstrained: the bounds are enforced by the soft
-ReLU penalty, so the identified values can be inspected instead of being
-clipped silently.
+The gray-box parameters ``eta_c(T)``, ``Q_0(t)``, ``h_u``, ``eta_el`` and --
+optionally, in v0.7.0 -- the bath heat capacity ``C_p`` are learned jointly with
+the network and stay unconstrained: the bounds are enforced by the soft ReLU
+penalty, so the identified values can be inspected instead of being clipped
+silently.  ``C_p`` is only identified when ``model.identify_cp`` is enabled;
+otherwise the literature prior is used as a constant, which is what keeps
+v0.6.0 checkpoints loadable.
 """
 
 from __future__ import annotations
@@ -138,10 +141,11 @@ def build_backbone(cfg: ModelConfig, in_dim: int) -> nn.Module:
 class PINNGrayBox(nn.Module):
     """Physics-informed gray-box model of the float glass furnace."""
 
-    def __init__(self, model_cfg: ModelConfig):
+    def __init__(self, model_cfg: ModelConfig, input_dim: int = 5):
         super().__init__()
         self.cfg = model_cfg
-        self.backbone = build_backbone(model_cfg, 5)
+        self.input_dim = int(input_dim)
+        self.backbone = build_backbone(model_cfg, self.input_dim)
         self.head = MLP(
             self.backbone.out_dim, model_cfg.hidden_layers, model_cfg.activation, model_cfg.dropout
         )
@@ -159,6 +163,11 @@ class PINNGrayBox(nn.Module):
         # Booster efficiency, identified instead of fixed at 1.0: the data can
         # reject the assumption that electrical heat fully enters the bath.
         self.eta_el = nn.Parameter(torch.tensor(float(model_cfg.eta_el)))
+        # Bath heat capacity (MJ/K).  v0.7.0 can identify it around the prior;
+        # the strong bounds are what keep it from trading off against Q_0.
+        self.identify_cp = bool(model_cfg.identify_cp)
+        if self.identify_cp:
+            self.cp = nn.Parameter(torch.tensor(float(model_cfg.cp_mj_per_k)))
 
         # Normalisation of the target, filled by ``set_scalers``.
         self.register_buffer("q_mean", torch.zeros(1))
@@ -176,6 +185,14 @@ class PINNGrayBox(nn.Module):
     def q0_mw(self, t_years: torch.Tensor) -> torch.Tensor:
         """Structural losses (MW) with a slow linear drift in time."""
         return torch.nn.functional.softplus(self.q0_raw) + self.q0_trend * t_years
+
+    def cp_value(self) -> torch.Tensor:
+        """Identified heat capacity, or the fixed prior when not identified."""
+        if self.identify_cp:
+            return self.cp
+        return torch.as_tensor(
+            float(self.cfg.cp_mj_per_k), dtype=self.eta_c_base.dtype, device=self.eta_c_base.device
+        )
 
     # ------------------------------------------------------------------ #
     def forward(self, x: torch.Tensor, phys: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -198,7 +215,7 @@ class PINNGrayBox(nn.Module):
             d_temp_dt=phys["d_temp_dt"],
             eta_c=eta_c,
             q0_mw=q0,
-            cp_mj_per_k=self.cfg.cp_mj_per_k,
+            cp_mj_per_k=self.cp_value(),
             eta_el=self.eta_el,
             h_u_mj_per_t=self.h_u,
         )
@@ -212,11 +229,22 @@ class PINNGrayBox(nn.Module):
         }
 
     def bounds(
-        self, eta_c: torch.Tensor, eta_c_bounds, h_u_bounds, eta_el_bounds=(0.0, 1.0)
+        self,
+        eta_c: torch.Tensor,
+        eta_c_bounds,
+        h_u_bounds,
+        eta_el_bounds=(0.0, 1.0),
+        cp_bounds=(1200.0, 1800.0),
     ) -> torch.Tensor:
         return bounds_penalty(
-            eta_c, self.h_u, eta_c_bounds, h_u_bounds, eta_el=self.eta_el,
+            eta_c,
+            self.h_u,
+            eta_c_bounds,
+            h_u_bounds,
+            eta_el=self.eta_el,
             eta_el_bounds=eta_el_bounds,
+            cp=self.cp_value() if self.identify_cp else None,
+            cp_bounds=cp_bounds,
         )
 
     def n_parameters(self) -> int:

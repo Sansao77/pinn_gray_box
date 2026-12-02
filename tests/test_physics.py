@@ -156,3 +156,26 @@ def test_booster_efficiency_penalty_uses_its_own_bounds():
     assert above.item() == pytest.approx(0.20, rel=1e-5)
     # The lower edge is 0, so the penalty is normalised by the upper one.
     assert below.item() == pytest.approx(0.25, rel=1e-5)
+
+
+def test_heat_capacity_penalty_uses_its_own_bounds():
+    """v0.7.0 identifies C_p inside [1200, 1800] MJ/K with a relative penalty."""
+    kwargs = {"cp_bounds": (1200.0, 1800.0)}
+    inside = bounds_penalty(
+        torch.tensor([0.45]), torch.tensor([2000.0]), ETA_BOUNDS, H_U_BOUNDS,
+        cp=torch.tensor(1500.0), **kwargs,
+    )
+    above = bounds_penalty(
+        torch.tensor([0.45]), torch.tensor([2000.0]), ETA_BOUNDS, H_U_BOUNDS,
+        cp=torch.tensor(1890.0), **kwargs,
+    )
+    below = bounds_penalty(
+        torch.tensor([0.45]), torch.tensor([2000.0]), ETA_BOUNDS, H_U_BOUNDS,
+        cp=torch.tensor(1140.0), **kwargs,
+    )
+    assert inside.item() == pytest.approx(0.0, abs=1e-7)
+    assert above.item() == pytest.approx(0.05, rel=1e-5)
+    assert below.item() == pytest.approx(60.0 / 1800.0, rel=1e-5)
+    # Without the argument the penalty is unchanged (v0.6.0 behaviour).
+    legacy = bounds_penalty(torch.tensor([0.45]), torch.tensor([2000.0]), ETA_BOUNDS, H_U_BOUNDS)
+    assert legacy.item() == 0.0

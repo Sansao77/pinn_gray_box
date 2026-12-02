@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from pinn_gray_box.config import Config, load_config
-from pinn_gray_box.data import FEATURES, Standardizer
+from pinn_gray_box.data import FEATURES, REGIME_FEATURES, Standardizer
 from pinn_gray_box.model import PINNGrayBox
 from pinn_gray_box.train import Tensors, make_windowed_tensors
 
@@ -48,7 +48,11 @@ def make_frame(n: int = 240, seed: int = 0) -> pd.DataFrame:
 
 
 def build_tensors(
-    n: int = 240, seed: int = 0, window_length: int = WINDOW, stride: int = 1
+    n: int = 240,
+    seed: int = 0,
+    window_length: int = WINDOW,
+    stride: int = 1,
+    regime_features: bool = False,
 ) -> tuple[Standardizer, dict[str, Tensors]]:
     """Fit the scaler on the train split and window each split separately."""
     frame = make_frame(n=n, seed=seed)
@@ -59,14 +63,21 @@ def build_tensors(
         "val": frame.iloc[split:].reset_index(drop=True),
     }
     tensors = {
-        name: make_windowed_tensors(part, scaler, T0, window_length, stride)
+        name: make_windowed_tensors(
+            part, scaler, T0, window_length, stride, regime_features=regime_features
+        )
         for name, part in splits.items()
     }
     return scaler, tensors
 
 
+def model_input_dim(cfg: Config) -> int:
+    """Feature count implied by the config (base features + optional regime)."""
+    return len(FEATURES) + (len(REGIME_FEATURES) if cfg.data.regime_features else 0)
+
+
 def make_model(cfg: Config, scaler: Standardizer) -> PINNGrayBox:
-    model = PINNGrayBox(cfg.model)
+    model = PINNGrayBox(cfg.model, input_dim=model_input_dim(cfg))
     model.set_scalers(scaler.mean["q_ng_mw"], scaler.std["q_ng_mw"])
     return model
 
@@ -85,8 +96,8 @@ def cfg() -> Config:
 
 
 @pytest.fixture()
-def data() -> tuple[Standardizer, dict[str, Tensors]]:
-    return build_tensors()
+def data(cfg: Config) -> tuple[Standardizer, dict[str, Tensors]]:
+    return build_tensors(regime_features=cfg.data.regime_features)
 
 
 @pytest.fixture()

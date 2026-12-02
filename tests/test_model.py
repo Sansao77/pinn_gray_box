@@ -9,8 +9,9 @@ from __future__ import annotations
 import pytest
 import torch
 
+from pinn_gray_box.data import FEATURES, REGIME_FEATURES
 from pinn_gray_box.model import PINNGrayBox, build_backbone
-from pinn_gray_box.train import train
+from pinn_gray_box.train import selection_score, train
 
 
 def _batch(data, n: int = 16):
@@ -34,7 +35,8 @@ def test_input_is_a_window_tensor(cfg, data):
     batch = tensors["train"].subset(torch.arange(4))
 
     assert batch.x.dim() == 3
-    assert batch.x.shape[1:] == (cfg.data.window_length, 5)
+    expected = len(FEATURES) + (len(REGIME_FEATURES) if cfg.data.regime_features else 0)
+    assert batch.x.shape[1:] == (cfg.data.window_length, expected)
     assert len(batch) == 4
 
 
@@ -97,7 +99,7 @@ def test_both_backbones_are_available(cfg, data):
     for kind in ("tcn", "gru"):
         cfg.model.backbone = kind
         torch.manual_seed(0)
-        model = PINNGrayBox(cfg.model)
+        model = PINNGrayBox(cfg.model, input_dim=batch.x.shape[-1])
         model.set_scalers(0.0, 1.0)
         out = model(batch.x, batch.phys())
         assert torch.isfinite(out["q_hat_mw"]).all(), kind
@@ -186,3 +188,74 @@ def test_bounds_include_the_booster_efficiency(model):
     model.eta_el.data.fill_(1.25)
     outside = model.bounds(torch.tensor([0.45]), (0.30, 0.60), (1500.0, 3000.0), (0.0, 1.0))
     assert outside.item() == pytest.approx(0.25, rel=1e-5)
+
+
+def test_cp_is_identified_only_when_enabled(cfg, data):
+    """v0.7.0: C_p is a bounded parameter when identify_cp is on, a constant otherwise."""
+    _, tensors = data
+    batch = tensors["train"].subset(torch.arange(8))
+    dim = batch.x.shape[-1]
+
+    cfg.model.identify_cp = True
+    torch.manual_seed(0)
+    identified = PINNGrayBox(cfg.model, input_dim=dim)
+    assert "cp" in dict(identified.named_parameters())
+    assert float(identified.cp_value().detach()) == pytest.approx(cfg.model.cp_mj_per_k)
+    identified(batch.x, batch.phys())["residual_mw"].sum().backward()
+    assert identified.cp.grad is not None
+
+    cfg.model.identify_cp = False
+    torch.manual_seed(0)
+    fixed = PINNGrayBox(cfg.model, input_dim=dim)
+    assert "cp" not in dict(fixed.named_parameters())
+    assert float(fixed.cp_value()) == pytest.approx(cfg.model.cp_mj_per_k)
+
+
+def test_cp_moves_the_energy_balance(cfg, data):
+    """Doubling the identified heat capacity must change the residual."""
+    _, tensors = data
+    batch = tensors["train"].subset(torch.arange(8))
+    cfg.model.identify_cp = True
+    torch.manual_seed(0)
+    model = PINNGrayBox(cfg.model, input_dim=batch.x.shape[-1])
+    before = model(batch.x, batch.phys())["residual_mw"].detach().clone()
+    with torch.no_grad():
+        model.cp.mul_(1.2)
+    after = model(batch.x, batch.phys())["residual_mw"].detach()
+    assert (after - before).abs().max() > 1e-3
+
+
+def test_cp_bounds_are_penalised(cfg, data):
+    _, tensors = data
+    batch = tensors["train"].subset(torch.arange(4))
+    cfg.model.identify_cp = True
+    torch.manual_seed(0)
+    model = PINNGrayBox(cfg.model, input_dim=batch.x.shape[-1])
+    inside = model.bounds(torch.tensor([0.45]), (0.30, 0.60), (1500.0, 3000.0), (0.0, 1.0))
+    assert float(inside.detach()) == pytest.approx(0.0, abs=1e-7)
+    with torch.no_grad():
+        model.cp.fill_(1900.0)
+    outside = model.bounds(torch.tensor([0.45]), (0.30, 0.60), (1500.0, 3000.0), (0.0, 1.0))
+    assert float(outside.detach()) == pytest.approx((1900.0 - 1800.0) / 1800.0, rel=1e-5)
+
+
+def test_selection_score_penalises_outside_the_envelope():
+    inside = selection_score(2.0, 4.5, penalty_mw=0.5)
+    outside = selection_score(2.0, 7.5, penalty_mw=0.5)
+    assert inside == pytest.approx(2.0)
+    assert outside == pytest.approx(2.5)
+    # A clearly worse in-envelope model still loses to a much better one outside.
+    assert selection_score(2.0, 4.5, penalty_mw=0.5) > selection_score(1.0, 7.5, penalty_mw=0.5)
+
+
+def test_multiobjective_selection_picks_the_best_score(cfg, data, model_factory):
+    """The returned checkpoint must have the lowest score seen during training."""
+    _, tensors = data
+    cfg.train.selection = "multiobjective"
+    cfg.train.epochs = 4
+    model = model_factory(0)
+    history, _, best = train(model, tensors["train"], tensors["val"], cfg)
+
+    assert "selection_score" in history
+    assert len(history["selection_score"]) == len(history["epoch"])
+    assert best.selection_score <= min(history["selection_score"]) + 1e-9

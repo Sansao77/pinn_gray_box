@@ -15,8 +15,10 @@ from conftest import T0, make_frame
 from pinn_gray_box.config import DataConfig
 from pinn_gray_box.data import (
     FEATURES,
+    REGIME_FEATURES,
     Standardizer,
     finite_difference_per_hour,
+    regime_window_features,
     temporal_split,
 )
 from pinn_gray_box.train import make_windowed_tensors
@@ -143,3 +145,83 @@ def test_temporal_split_keeps_the_embargo_between_blocks():
 
     gap = splits["val"]["ts"].iloc[0] - splits["train"]["ts"].iloc[-1]
     assert gap > pd.Timedelta(hours=3)
+
+
+# --------------------------------------------------------------------------- #
+# Regime descriptors (v0.7.0)
+# --------------------------------------------------------------------------- #
+def _regime_inputs(n: int = 60):
+    p_b = np.zeros(n)
+    p_b[30:] = 5.0  # boosters switch on halfway through
+    pull = 30.0 + np.arange(n, dtype=float) * 0.2
+    t_bath = 1150.0 + np.arange(n, dtype=float) * 0.1
+    return p_b, pull, t_bath
+
+
+def test_regime_features_describe_each_causal_window():
+    p_b, pull, t_bath = _regime_inputs()
+    feats = regime_window_features(p_b, pull, t_bath, window_length=8)
+
+    assert feats.shape == (len(p_b) - 8 + 1, len(REGIME_FEATURES))
+    # Row 27 describes rows 27..34: five of the eight samples have P_B > 0.5.
+    assert feats[27, 0] == pytest.approx(5.0 / 8.0)
+    # Pull rises monotonically, so the last sample of a flat window is above its
+    # own mean; the relative pull is small but strictly positive.
+    assert 0.0 < feats[27, 1] < 0.1
+    # ... and the bath is heating (last sample above the window mean).
+    assert feats[27, 2] == pytest.approx((t_bath[34] - t_bath[27:35].mean()) / 10.0)
+
+
+def test_regime_features_are_causal():
+    """A value after the window end must not change that window's descriptors."""
+    p_b, pull, t_bath = _regime_inputs()
+    feats = regime_window_features(p_b, pull, t_bath, window_length=8)
+    p_b2 = p_b.copy()
+    p_b2[40] = 0.0  # 40 is in the future of the window ending at 34
+    feats2 = regime_window_features(p_b2, pull, t_bath, window_length=8)
+
+    assert np.allclose(feats[:28], feats2[:28])
+    # Changing the window end itself must change the descriptor.
+    p_b3 = p_b.copy()
+    p_b3[34] = 0.0
+    feats3 = regime_window_features(p_b3, pull, t_bath, window_length=8)
+    assert feats3[27, 0] != feats[27, 0]
+
+
+def test_regime_features_are_neutral_at_constant_operation():
+    n = 40
+    feats = regime_window_features(np.zeros(n), np.full(n, 30.0), np.full(n, 1150.0), 8)
+    assert np.allclose(feats, 0.0)
+
+
+def test_regime_features_are_bounded():
+    n = 40
+    p_b = np.full(n, 10.0)
+    pull = np.full(n, 30.0)
+    pull[-1] = 300.0  # absurd pull on the last sample
+    t_bath = np.full(n, 1150.0)
+    t_bath[-1] = 1300.0
+    feats = regime_window_features(p_b, pull, t_bath, 8)
+    assert feats[0, 0] == 1.0
+    assert feats[-1, 1] <= 1.0
+    assert feats[-1, 2] <= 3.0
+
+
+def test_windowed_tensors_append_regime_channels():
+    frame, scaler = _frame_and_scaler()
+    base = make_windowed_tensors(frame, scaler, T0, window_length=8)
+    enriched = make_windowed_tensors(frame, scaler, T0, window_length=8, regime_features=True)
+
+    assert base.x.shape[-1] == len(FEATURES)
+    assert enriched.x.shape[-1] == len(FEATURES) + len(REGIME_FEATURES)
+    # The original channels are untouched.
+    assert np.allclose(enriched.x[:, :, : len(FEATURES)].numpy(), base.x.numpy())
+    # Regime channels are constant along the window (a property of the window).
+    assert np.allclose(enriched.x[:, 0, len(FEATURES) :].numpy(), enriched.x[:, -1, len(FEATURES) :].numpy())
+    # Everything else (target, derivative, row mapping) is unchanged.
+    assert torch_equal(base.q_mw, enriched.q_mw)
+    assert torch_equal(base.d_temp_dt, enriched.d_temp_dt)
+
+
+def torch_equal(a, b) -> bool:
+    return np.array_equal(a.numpy(), b.numpy())

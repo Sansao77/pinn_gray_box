@@ -10,7 +10,13 @@ import pandas as pd
 import torch
 
 from .config import Config, TrainConfig
-from .data import FEATURES, Standardizer, finite_difference_per_hour
+from .data import (
+    FEATURES,
+    REGIME_FEATURES,
+    Standardizer,
+    finite_difference_per_hour,
+    regime_window_features,
+)
 from .model import PINNGrayBox
 from .physics import PULL_SLOPE_ENVELOPE_GJ_PER_T
 
@@ -73,12 +79,17 @@ def make_windowed_tensors(
     t0: pd.Timestamp,
     window_length: int = 24,
     stride: int = 1,
+    regime_features: bool = False,
 ) -> Tensors:
     """Turn one split into sliding windows ``(N, window_length, features)``.
 
     Windows are built **inside the split only**: the first ``window_length - 1``
     samples of a split are warm-up and are not scored, so no window ever contains
     a sample from a previous split.
+
+    With ``regime_features=True`` (v0.7.0) the three causal regime descriptors of
+    ``data.regime_window_features`` are appended as constant channels, growing
+    the last axis from ``len(FEATURES)`` to ``len(FEATURES) + len(REGIME_FEATURES)``.
     """
     if window_length < 1:
         raise ValueError("window_length must be >= 1")
@@ -97,6 +108,16 @@ def make_windowed_tensors(
     windows = np.lib.stride_tricks.sliding_window_view(x_all, window_length, axis=0)
     # sliding_window_view gives (n - W + 1, F, W): reorder to (N, W, F).
     x = np.ascontiguousarray(windows[ends - (window_length - 1)].transpose(0, 2, 1))
+    if regime_features:
+        regime = regime_window_features(
+            df["p_b_mw"].to_numpy(dtype=np.float64),
+            df["pull_tph"].to_numpy(dtype=np.float64),
+            df["t_bath_c"].to_numpy(dtype=np.float64),
+            window_length,
+        )[ends - (window_length - 1)]
+        # Broadcast over the window: the descriptor is a property of the whole
+        # causal window, and only the last step's output is used.
+        x = np.concatenate([x, np.repeat(regime[:, None, :], window_length, axis=1)], axis=2)
 
     def col(values: np.ndarray) -> torch.Tensor:
         return torch.tensor(values[ends], dtype=torch.float32)
@@ -134,8 +155,10 @@ class EpochMetrics:
     eta_c_slope: float
     q0_trend: float
     eta_el: float
+    cp_mj_per_k: float
     implied_pull_slope_gj_per_t: float
     implied_slope_in_envelope: float
+    selection_score: float
 
     def as_dict(self, prefix: str = "") -> dict[str, float]:
         return {f"{prefix}{k}": float(v) for k, v in self.__dict__.items()}
@@ -147,6 +170,25 @@ def implied_slope(model: PINNGrayBox, t_median_c: float) -> tuple[float, float]:
     slope = float(model.h_u.detach()) / eta / 1000.0
     lo, hi = PULL_SLOPE_ENVELOPE_GJ_PER_T
     return slope, float(lo <= slope <= hi)
+
+
+def selection_score(
+    rmse_mw: float,
+    implied_slope_gj_per_t: float,
+    *,
+    penalty_mw: float = 0.5,
+    envelope: tuple[float, float] = PULL_SLOPE_ENVELOPE_GJ_PER_T,
+) -> float:
+    """Multi-objective checkpoint score: accuracy plus physical plausibility.
+
+    A checkpoint whose implied pull slope falls outside the literature envelope
+    pays a fixed penalty in RMSE units, so it must beat an in-envelope checkpoint
+    by more than ``penalty_mw`` to be selected.  With ``penalty_mw=0`` this is
+    plain RMSE.
+    """
+    lo, hi = envelope
+    inside = lo <= implied_slope_gj_per_t <= hi
+    return float(rmse_mw + (0.0 if inside else penalty_mw))
 
 
 def _forward_loss(
@@ -223,8 +265,12 @@ def evaluate(model: PINNGrayBox, data: Tensors, cfg: Config, batch_size: int = 4
         eta_c_slope=float(model.eta_c_slope.detach()),
         q0_trend=float(model.q0_trend.detach()),
         eta_el=float(model.eta_el.detach()),
+        cp_mj_per_k=float(model.cp_value().detach()),
         implied_pull_slope_gj_per_t=slope,
         implied_slope_in_envelope=in_envelope,
+        selection_score=selection_score(
+            rmse, slope, penalty_mw=cfg.train.selection_envelope_penalty_mw
+        ),
     )
 
 
@@ -241,7 +287,15 @@ def train(
     torch.manual_seed(tc.seed)
     np.random.seed(tc.seed)
 
-    physics_names = {"eta_c_base", "eta_c_slope", "h_u", "q0_raw", "q0_trend", "eta_el"}
+    physics_names = {
+        "eta_c_base",
+        "eta_c_slope",
+        "h_u",
+        "q0_raw",
+        "q0_trend",
+        "eta_el",
+        "cp",
+    }
     net_params, physics_params = [], []
     for name, param in model.named_parameters():
         (physics_params if name in physics_names else net_params).append(param)
@@ -272,11 +326,21 @@ def train(
             "val_loss_total",
             "rmse_mw",
             "implied_pull_slope_gj_per_t",
+            "selection_score",
+            "cp_mj_per_k",
         ]
     }
     best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     best_val = evaluate(model, val_data, cfg)
     best_val_loss = best_val.loss_total
+
+    def checkpoint_key(metrics: EpochMetrics) -> float:
+        """Lower is better: validation loss, or the multi-objective score."""
+        if tc.selection == "multiobjective":
+            return metrics.selection_score
+        return metrics.loss_total
+
+    best_key = checkpoint_key(best_val)
     # The initial network is untrained; only callbacks from here on.
     generator = torch.Generator().manual_seed(tc.seed)
 
@@ -300,7 +364,9 @@ def train(
 
         if epoch % tc.eval_every == 0 or epoch == tc.epochs:
             val = evaluate(model, val_data, cfg)
-            if val.loss_total < best_val_loss:
+            key = checkpoint_key(val)
+            if key < best_key:
+                best_key = key
                 best_val_loss = val.loss_total
                 best_val = val
                 best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
@@ -312,6 +378,8 @@ def train(
             history["val_loss_total"].append(val.loss_total)
             history["rmse_mw"].append(val.rmse_mw)
             history["implied_pull_slope_gj_per_t"].append(val.implied_pull_slope_gj_per_t)
+            history["selection_score"].append(val.selection_score)
+            history["cp_mj_per_k"].append(val.cp_mj_per_k)
             if log_epoch is not None:
                 log_epoch(epoch, epoch_sums, val)
 
